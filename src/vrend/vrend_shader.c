@@ -6387,11 +6387,16 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
          emit_ext(glsl_strbufs, "ARB_shader_atomic_counter_ops", "require");
       }
 
+      uint64_t shader_req_bits = ctx->shader_req_bits;
+      if (ctx->cfg->needs_advanced_blend_sample_shading &&
+          ctx->fs_blend_equation_advanced && ctx->glsl_ver_required < 400)
+         shader_req_bits |= SHADER_REQ_SAMPLE_SHADING;
+
       for (uint32_t i = 0; i < ARRAY_SIZE(shader_req_table); i++) {
          if (shader_req_table[i].key == SHADER_REQ_SAMPLER_RECT && ctx->glsl_ver_required >= 140)
             continue;
 
-         if (ctx->shader_req_bits & shader_req_table[i].key) {
+         if (shader_req_bits & shader_req_table[i].key) {
             emit_ext(glsl_strbufs, shader_req_table[i].string, "require");
          }
       }
