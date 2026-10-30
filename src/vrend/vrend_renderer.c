@@ -503,6 +503,7 @@ struct vrend_shader {
    GLuint last_pipeline_id;
    bool is_compiled;
    bool is_linked; /* only used for separable shaders */
+   bool dual_src_linked; /* only used for separable fragment shaders */
    struct vrend_shader_key key;
    struct list_head programs;
 };
@@ -883,6 +884,13 @@ static void vrend_finish_context_switch(struct vrend_context *ctx);
 static void vrend_patch_blend_state(struct vrend_sub_context *sub_ctx);
 static void vrend_update_frontface_state(struct vrend_sub_context *ctx);
 static void vrend_destroy_program(struct vrend_linked_shader_program *ent);
+static bool vrend_link(GLuint id);
+static void rebind_ubo_and_sampler_locs(struct vrend_linked_shader_program *sprog,
+                                        enum pipe_shader_type last_shader);
+static void bind_const_locs(struct vrend_linked_shader_program *sprog,
+                            enum pipe_shader_type shader_type);
+static void bind_image_locs(struct vrend_linked_shader_program *sprog,
+                            enum pipe_shader_type id);
 static void vrend_apply_sampler_state(struct vrend_sub_context *sub_ctx,
                                       struct vrend_resource *res,
                                       struct vrend_sampler_state *sampler_state,
@@ -1453,6 +1461,49 @@ static bool vrend_is_timer_query(GLenum gltype)
 
 static void vrend_use_program(struct vrend_linked_shader_program *program)
 {
+   if (program && program->is_pipeline && program->ss[PIPE_SHADER_FRAGMENT]) {
+      struct vrend_shader *fs = program->ss[PIPE_SHADER_FRAGMENT];
+      if (fs->sel && fs->sel->sinfo.num_outputs > 1 &&
+          fs->dual_src_linked != program->dual_src_linked) {
+         if (program->dual_src_linked) {
+            if (!vrend_state.use_gles) {
+               glBindFragDataLocationIndexed(fs->program_id, 0, 0, "fsout_c0");
+               glBindFragDataLocationIndexed(fs->program_id, 0, 1, "fsout_c1");
+            } else {
+               glBindFragDataLocationIndexedEXT(fs->program_id, 0, 0, "fsout_c0");
+               glBindFragDataLocationIndexedEXT(fs->program_id, 0, 1, "fsout_c1");
+            }
+         } else if (has_feature(feat_dual_src_blend)) {
+            for (int i = 0; i < fs->sel->sinfo.num_outputs; ++i) {
+               if (fs->sel->sinfo.fs_output_layout[i] >= 0) {
+                  char buf[64];
+                  snprintf(buf, sizeof(buf), "fsout_c%d", fs->sel->sinfo.fs_output_layout[i]);
+                  if (!vrend_state.use_gles)
+                     glBindFragDataLocationIndexed(fs->program_id, fs->sel->sinfo.fs_output_layout[i], 0, buf);
+                  else
+                     glBindFragDataLocationIndexedEXT(fs->program_id, fs->sel->sinfo.fs_output_layout[i], 0, buf);
+               }
+            }
+         }
+         vrend_link(fs->program_id);
+         fs->dual_src_linked = program->dual_src_linked;
+         glUseProgramStages(program->id.pipeline, GL_FRAGMENT_SHADER_BIT, fs->program_id);
+         enum pipe_shader_type last_shader =
+            program->ss[PIPE_SHADER_TESS_EVAL] ? PIPE_SHADER_TESS_EVAL :
+            (program->ss[PIPE_SHADER_GEOMETRY] ? PIPE_SHADER_GEOMETRY : PIPE_SHADER_FRAGMENT);
+         rebind_ubo_and_sampler_locs(program, last_shader);
+         bind_const_locs(program, PIPE_SHADER_FRAGMENT);
+         bind_image_locs(program, PIPE_SHADER_FRAGMENT);
+         if (program->ref_context) {
+            for (enum pipe_shader_type st = PIPE_SHADER_VERTEX; st < PIPE_SHADER_TYPES; ++st) {
+               program->ref_context->views[st].dirty_mask = ~0;
+               program->ref_context->const_bufs_dirty[st] = ~0;
+               program->ref_context->const_dirty[st] = true;
+            }
+         }
+      }
+   }
+
    GLuint id = !program ? 0 :
                           program->is_pipeline ? program->id.pipeline :
                                                  program->id.program;
@@ -1638,11 +1689,17 @@ static int bind_sampler_locs(struct vrend_linked_shader_program *sprog,
 
    if (sinfo->samplers_used_mask) {
       unsigned nsamp = util_bitcount(sinfo->samplers_used_mask);
-      sprog->sampler_locs[shader_type] = calloc(nsamp, sizeof(GLuint));
+      if (!sprog->sampler_locs[shader_type]) {
+         sprog->sampler_locs[shader_type] = calloc(nsamp, sizeof(GLuint));
+      }
       if (sinfo->shadow_samp_mask) {
-         sprog->shadow_samp_mask_locs[shader_type] = calloc(nsamp, sizeof(GLuint));
-         sprog->shadow_samp_add_locs[shader_type] = calloc(nsamp, sizeof(GLuint));
+         if (!sprog->shadow_samp_mask_locs[shader_type]) {
+            sprog->shadow_samp_mask_locs[shader_type] = calloc(nsamp, sizeof(GLuint));
+            sprog->shadow_samp_add_locs[shader_type] = calloc(nsamp, sizeof(GLuint));
+         }
       } else {
+         free(sprog->shadow_samp_mask_locs[shader_type]);
+         free(sprog->shadow_samp_add_locs[shader_type]);
          sprog->shadow_samp_mask_locs[shader_type] = sprog->shadow_samp_add_locs[shader_type] = NULL;
       }
 
@@ -1907,6 +1964,7 @@ static bool vrend_link_separable_shader(struct vrend_sub_context *sub_ctx,
 
    if (type == PIPE_SHADER_FRAGMENT && shader->sel->sinfo.num_outputs > 1) {
       bool dual_src_linked = util_blend_state_is_dual(&sub_ctx->blend_state, 0);
+      shader->dual_src_linked = dual_src_linked;
       if (dual_src_linked) {
          if (has_feature(feat_dual_src_blend)) {
             if (!vrend_state.use_gles) {
@@ -1919,17 +1977,20 @@ static bool vrend_link_separable_shader(struct vrend_sub_context *sub_ctx,
          } else {
             vrend_report_context_error(sub_ctx->parent, VIRGL_ERROR_CTX_ILLEGAL_DUAL_SRC_BLEND, 0);
          }
-      } else if (!vrend_state.use_gles && has_feature(feat_dual_src_blend)) {
-         /* On GLES without dual source blending we emit the layout directly in the shader
-          * so there is no need to define the binding here */
+      } else if (has_feature(feat_dual_src_blend)) {
          for (int i = 0; i < shader->sel->sinfo.num_outputs; ++i) {
             if (shader->sel->sinfo.fs_output_layout[i] >= 0) {
                char buf[64];
                snprintf(buf, sizeof(buf), "fsout_c%d",
                         shader->sel->sinfo.fs_output_layout[i]);
-               glBindFragDataLocationIndexed(shader->program_id,
-                                             shader->sel->sinfo.fs_output_layout[i],
-                                             0, buf);
+               if (!vrend_state.use_gles)
+                  glBindFragDataLocationIndexed(shader->program_id,
+                                                shader->sel->sinfo.fs_output_layout[i],
+                                                0, buf);
+               else
+                  glBindFragDataLocationIndexedEXT(shader->program_id,
+                                                   shader->sel->sinfo.fs_output_layout[i],
+                                                   0, buf);
             }
          }
       }
@@ -2050,6 +2111,9 @@ static struct vrend_linked_shader_program *add_shader_program(struct vrend_sub_c
 
    if (fs->sel->sinfo.num_outputs > 1) {
       sprog->dual_src_linked = util_blend_state_is_dual(&sub_ctx->blend_state, 0);
+      if (separable && fs->is_linked && fs->dual_src_linked != sprog->dual_src_linked) {
+         fs->is_linked = false;
+      }
       if (sprog->dual_src_linked) {
          if (has_feature(feat_dual_src_blend)) {
             if (!vrend_state.use_gles) {
@@ -2062,17 +2126,20 @@ static struct vrend_linked_shader_program *add_shader_program(struct vrend_sub_c
          } else {
             vrend_report_context_error(sub_ctx->parent, VIRGL_ERROR_CTX_ILLEGAL_DUAL_SRC_BLEND, 0);
          }
-      } else if (!vrend_state.use_gles && has_feature(feat_dual_src_blend)) {
-         /* On GLES without dual source blending we emit the layout directly in the shader
-          * so there is no need to define the binding here */
+      } else if (has_feature(feat_dual_src_blend)) {
          for (int i = 0; i < fs->sel->sinfo.num_outputs; ++i) {
             if (fs->sel->sinfo.fs_output_layout[i] >= 0) {
                char buf[64];
                snprintf(buf, sizeof(buf), "fsout_c%d", fs->sel->sinfo.fs_output_layout[i]);
-               glBindFragDataLocationIndexed(fs_id, fs->sel->sinfo.fs_output_layout[i], 0, buf);
+               if (!vrend_state.use_gles)
+                  glBindFragDataLocationIndexed(fs_id, fs->sel->sinfo.fs_output_layout[i], 0, buf);
+               else
+                  glBindFragDataLocationIndexedEXT(fs_id, fs->sel->sinfo.fs_output_layout[i], 0, buf);
             }
          }
       }
+      if (separable)
+         fs->dual_src_linked = sprog->dual_src_linked;
    } else
       sprog->dual_src_linked = false;
 
@@ -5846,9 +5913,10 @@ vrend_select_program(struct vrend_sub_context *sub_ctx, uint8_t vertices_per_pat
       sub_ctx->prog = prog;
 
       /* mark all constbufs and sampler views as dirty */
-      for (int stage = PIPE_SHADER_VERTEX; stage <= PIPE_SHADER_FRAGMENT; stage++) {
+      for (enum pipe_shader_type stage = PIPE_SHADER_VERTEX; stage < PIPE_SHADER_TYPES; stage++) {
          sub_ctx->const_bufs_dirty[stage] = ~0;
          sub_ctx->views[stage].dirty_mask = ~0;
+         sub_ctx->const_dirty[stage] = true;
       }
 
       prog->ref_context = sub_ctx;
@@ -6486,8 +6554,10 @@ static void vrend_hw_emit_blend(struct vrend_sub_context *sub_ctx, struct pipe_b
             glBlendEquationSeparateiARB(i, translate_blend_func(state->rt[i].rgb_func),
                                         translate_blend_func(state->rt[i].alpha_func));
             glEnableIndexedEXT(GL_BLEND, i);
-         } else
+         } else {
             glDisableIndexedEXT(GL_BLEND, i);
+            glBlendFuncSeparateiARB(i, GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+         }
 
          if (state->rt[i].colormask != sub_ctx->hw_blend_state.rt[i].colormask) {
             sub_ctx->hw_blend_state.rt[i].colormask = state->rt[i].colormask;
@@ -6511,8 +6581,10 @@ static void vrend_hw_emit_blend(struct vrend_sub_context *sub_ctx, struct pipe_b
                                  translate_blend_func(state->rt[0].alpha_func));
          glEnable(GL_BLEND);
       }
-      else
+      else {
          glDisable(GL_BLEND);
+         glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+      }
 
       if (state->rt[0].colormask != sub_ctx->hw_blend_state.rt[0].colormask ||
           (sub_ctx->hw_blend_state.independent_blend_enable &&
