@@ -7086,13 +7086,17 @@ static void vrend_apply_sampler_state(struct vrend_sub_context *sub_ctx,
                                       struct vrend_sampler_view *tview)
 {
    struct vrend_texture *tex = (struct vrend_texture *)res;
-   struct pipe_sampler_state *state = &sampler_state->base;
+   struct pipe_sampler_state *state;
    bool set_all = false;
    GLenum target = tex->base.target;
 
-   assert(offsetof(struct vrend_sampler_state, base) == 0);
-   if (!state)
+   if (!sampler_state) {
+      if (has_feature(feat_samplers))
+         glBindSampler(sampler_id, 0);
       return;
+   }
+
+   state = &sampler_state->base;
 
    if (res->base.nr_samples > 1) {
       tex->state = *state;
@@ -7101,6 +7105,8 @@ static void vrend_apply_sampler_state(struct vrend_sub_context *sub_ctx,
 
    if (has_bit(tex->base.storage_bits, VREND_STORAGE_GL_BUFFER)) {
       tex->state = *state;
+      if (has_feature(feat_samplers))
+         glBindSampler(sampler_id, 0);
       return;
    }
 

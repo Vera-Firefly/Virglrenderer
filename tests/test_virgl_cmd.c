@@ -2397,6 +2397,344 @@ START_TEST(virgl_test_clear_partial_integer_mrt)
 }
 END_TEST
 
+START_TEST(virgl_test_null_sampler_state_unbinds_previous_sampler)
+{
+    struct virgl_context ctx;
+    struct virgl_resource cb_res, res_a, res_b, vbo;
+    struct virgl_surface cbsurf;
+    struct virgl_renderer_resource_create_args cb_args, args_a, args_b;
+    struct pipe_framebuffer_state fb_state;
+    struct pipe_vertex_element ve[1];
+    struct pipe_vertex_buffer vbuf;
+    struct pipe_sampler_view view_tmpl;
+    struct virgl_sampler_view sv_a, sv_b;
+    struct pipe_sampler_state s_state;
+    struct pipe_draw_info info;
+    struct virgl_box box;
+    uint32_t handles[PIPE_SHADER_TYPES];
+    int ve_handle, vs_handle, fs_a_handle, fs_b_handle;
+    int blend_handle, dsa_handle, rs_handle;
+    int s_handle;
+    int ctx_handle = 1;
+    uint32_t red_pixels[16];
+    int ret;
+
+    static const float draw_verts[3][4] = {
+       { -1.0f, -1.0f, 0.0f, 1.0f },
+       {  3.0f, -1.0f, 0.0f, 1.0f },
+       { -1.0f,  3.0f, 0.0f, 1.0f },
+    };
+
+    ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+    ck_assert_int_eq(ret, 0);
+
+    /* 1. Create color render target 50x50 B8G8R8A8_UNORM */
+    memset(&cb_args, 0, sizeof(cb_args));
+    cb_args.handle = ctx_handle++;
+    cb_args.target = PIPE_TEXTURE_2D;
+    cb_args.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    cb_args.bind = PIPE_BIND_RENDER_TARGET;
+    cb_args.width = 50;
+    cb_args.height = 50;
+    cb_args.depth = 1;
+    cb_args.array_size = 1;
+    ret = virgl_renderer_resource_create(&cb_args, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+    cb_res.handle = cb_args.handle;
+    cb_res.base.target = cb_args.target;
+    cb_res.base.format = cb_args.format;
+    uint32_t cb_size = cb_args.width * cb_args.height * util_format_get_blocksize(cb_res.base.format);
+    cb_res.iovs = malloc(sizeof(struct iovec));
+    cb_res.iovs[0].iov_base = malloc(cb_size);
+    cb_res.iovs[0].iov_len = cb_size;
+    cb_res.niovs = 1;
+    virgl_renderer_resource_attach_iov(cb_res.handle, cb_res.iovs, cb_res.niovs);
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, cb_res.handle);
+
+    memset(&cbsurf, 0, sizeof(cbsurf));
+    cbsurf.base.format = cb_args.format;
+    cbsurf.handle = ctx_handle++;
+    cbsurf.base.texture = &cb_res.base;
+    virgl_encoder_create_surface(&ctx, cbsurf.handle, &cb_res, &cbsurf.base);
+
+    memset(&fb_state, 0, sizeof(fb_state));
+    fb_state.nr_cbufs = 1;
+    fb_state.cbufs[0] = &cbsurf.base;
+    virgl_encoder_set_framebuffer_state(&ctx, &fb_state);
+
+    /* 2. Create Texture A (PIPE_TEXTURE_2D, 4x4, B8G8R8A8_UNORM) filled with red (0xffff0000) */
+    memset(&args_a, 0, sizeof(args_a));
+    args_a.handle = ctx_handle++;
+    args_a.target = PIPE_TEXTURE_2D;
+    args_a.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    args_a.bind = PIPE_BIND_SAMPLER_VIEW;
+    args_a.width = 4;
+    args_a.height = 4;
+    args_a.depth = 1;
+    args_a.array_size = 1;
+    ret = virgl_renderer_resource_create(&args_a, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+    res_a.handle = args_a.handle;
+    res_a.base.target = args_a.target;
+    res_a.base.format = args_a.format;
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, res_a.handle);
+
+    for (int i = 0; i < 16; i++)
+       red_pixels[i] = 0xffff0000;
+
+    memset(&box, 0, sizeof(box));
+    box.w = 4;
+    box.h = 4;
+    box.d = 1;
+    virgl_encoder_inline_write(&ctx, &res_a, 0, 0, (struct pipe_box *)&box, red_pixels, 4 * sizeof(uint32_t), 0);
+
+    memset(&view_tmpl, 0, sizeof(view_tmpl));
+    view_tmpl.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    view_tmpl.swizzle_r = PIPE_SWIZZLE_X;
+    view_tmpl.swizzle_g = PIPE_SWIZZLE_Y;
+    view_tmpl.swizzle_b = PIPE_SWIZZLE_Z;
+    view_tmpl.swizzle_a = PIPE_SWIZZLE_W;
+
+    sv_a.handle = ctx_handle++;
+    virgl_encode_sampler_view(&ctx, sv_a.handle, &res_a, &view_tmpl);
+
+    /* 3. Create Sampler State S with min_mip_filter = PIPE_TEX_MIPFILTER_LINEAR and CLAMP_TO_BORDER */
+    memset(&s_state, 0, sizeof(s_state));
+    s_state.min_img_filter = PIPE_TEX_FILTER_NEAREST;
+    s_state.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
+    s_state.min_mip_filter = PIPE_TEX_MIPFILTER_LINEAR;
+    s_state.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_BORDER;
+    s_state.wrap_t = PIPE_TEX_WRAP_CLAMP_TO_BORDER;
+    s_state.wrap_r = PIPE_TEX_WRAP_CLAMP_TO_BORDER;
+    s_state.border_color.f[0] = 0.0f;
+    s_state.border_color.f[1] = 0.0f;
+    s_state.border_color.f[2] = 0.0f;
+    s_state.border_color.f[3] = 1.0f;
+
+    s_handle = ctx_handle++;
+    virgl_encode_sampler_state(&ctx, s_handle, &s_state);
+
+    /* 4. Create Texture B (PIPE_TEXTURE_2D, 4x4, B8G8R8A8_UNORM) filled with green (0xff00ff00) */
+    memset(&args_b, 0, sizeof(args_b));
+    args_b.handle = ctx_handle++;
+    args_b.target = PIPE_TEXTURE_2D;
+    args_b.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    args_b.bind = PIPE_BIND_SAMPLER_VIEW;
+    args_b.width = 4;
+    args_b.height = 4;
+    args_b.depth = 1;
+    args_b.array_size = 1;
+    ret = virgl_renderer_resource_create(&args_b, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+    res_b.handle = args_b.handle;
+    res_b.base.target = args_b.target;
+    res_b.base.format = args_b.format;
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, res_b.handle);
+
+    for (int i = 0; i < 16; i++)
+       red_pixels[i] = 0xff00ff00; /* reuse red_pixels buffer for green */
+
+    memset(&box, 0, sizeof(box));
+    box.w = 4;
+    box.h = 4;
+    box.d = 1;
+    virgl_encoder_inline_write(&ctx, &res_b, 0, 0, (struct pipe_box *)&box, red_pixels, 4 * sizeof(uint32_t), 0);
+
+    memset(&view_tmpl, 0, sizeof(view_tmpl));
+    view_tmpl.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    view_tmpl.swizzle_r = PIPE_SWIZZLE_X;
+    view_tmpl.swizzle_g = PIPE_SWIZZLE_Y;
+    view_tmpl.swizzle_b = PIPE_SWIZZLE_Z;
+    view_tmpl.swizzle_a = PIPE_SWIZZLE_W;
+
+    sv_b.handle = ctx_handle++;
+    virgl_encode_sampler_view(&ctx, sv_b.handle, &res_b, &view_tmpl);
+
+    /* 5. Pipeline State (VBO, vertex elements, blend, DSA, rasterizer, viewport) */
+    ve_handle = ctx_handle++;
+    memset(ve, 0, sizeof(ve));
+    ve[0].src_offset = 0;
+    ve[0].src_format = PIPE_FORMAT_R32G32B32A32_FLOAT;
+    virgl_encoder_create_vertex_elements(&ctx, ve_handle, 1, ve);
+    virgl_encode_bind_object(&ctx, ve_handle, VIRGL_OBJECT_VERTEX_ELEMENTS);
+
+    ret = testvirgl_create_backed_simple_buffer(&vbo, ctx_handle++, sizeof(draw_verts), PIPE_BIND_VERTEX_BUFFER);
+    ck_assert_int_eq(ret, 0);
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, vbo.handle);
+
+    memset(&box, 0, sizeof(box));
+    box.w = sizeof(draw_verts);
+    box.h = 1;
+    box.d = 1;
+    virgl_encoder_inline_write(&ctx, &vbo, 0, 0, (struct pipe_box *)&box, draw_verts, box.w, 0);
+
+    memset(&vbuf, 0, sizeof(vbuf));
+    vbuf.stride = 4 * sizeof(float);
+    vbuf.buffer_offset = 0;
+    vbuf.buffer = &vbo.base;
+    virgl_encoder_set_vertex_buffers(&ctx, 1, &vbuf);
+
+    blend_handle = ctx_handle++;
+    struct pipe_blend_state blend;
+    memset(&blend, 0, sizeof(blend));
+    blend.rt[0].colormask = PIPE_MASK_RGBA;
+    virgl_encode_blend_state(&ctx, blend_handle, &blend);
+    virgl_encode_bind_object(&ctx, blend_handle, VIRGL_OBJECT_BLEND);
+
+    dsa_handle = ctx_handle++;
+    struct pipe_depth_stencil_alpha_state dsa;
+    memset(&dsa, 0, sizeof(dsa));
+    virgl_encode_dsa_state(&ctx, dsa_handle, &dsa);
+    virgl_encode_bind_object(&ctx, dsa_handle, VIRGL_OBJECT_DSA);
+
+    rs_handle = ctx_handle++;
+    struct pipe_rasterizer_state rasterizer;
+    memset(&rasterizer, 0, sizeof(rasterizer));
+    rasterizer.cull_face = PIPE_FACE_NONE;
+    rasterizer.half_pixel_center = 1;
+    rasterizer.bottom_edge_rule = 1;
+    rasterizer.depth_clip = 1;
+    virgl_encode_rasterizer_state(&ctx, rs_handle, &rasterizer);
+    virgl_encode_bind_object(&ctx, rs_handle, VIRGL_OBJECT_RASTERIZER);
+
+    struct pipe_viewport_state vp;
+    memset(&vp, 0, sizeof(vp));
+    vp.scale[0] = 25.0f;
+    vp.scale[1] = 25.0f;
+    vp.scale[2] = 0.5f;
+    vp.translate[0] = 25.0f;
+    vp.translate[1] = 25.0f;
+    vp.translate[2] = 0.5f;
+    virgl_encoder_set_viewport_states(&ctx, 0, 1, &vp);
+
+    /* 6. Shaders */
+    struct pipe_shader_state vs;
+    const char *vs_text =
+       "VERT\n"
+       "DCL IN[0]\n"
+       "DCL OUT[0], POSITION\n"
+       "  0: MOV OUT[0], IN[0]\n"
+       "  1: END\n";
+    memset(&vs, 0, sizeof(vs));
+    vs_handle = ctx_handle++;
+    virgl_encode_shader_state(&ctx, vs_handle, PIPE_SHADER_VERTEX, &vs, vs_text);
+    virgl_encode_bind_shader(&ctx, vs_handle, PIPE_SHADER_VERTEX);
+
+    struct pipe_shader_state fs_a;
+    const char *fs_a_text =
+       "FRAG\n"
+       "DCL SVIEW[0], 2D, FLOAT\n"
+       "DCL SAMP[0]\n"
+       "DCL OUT[0], COLOR\n"
+       "IMM[0] FLT32 { 0.5, 0.5, 0.0, 1.0 }\n"
+       "  0: TEX OUT[0], IMM[0], SAMP[0], 2D\n"
+       "  1: END\n";
+    memset(&fs_a, 0, sizeof(fs_a));
+    fs_a_handle = ctx_handle++;
+    virgl_encode_shader_state(&ctx, fs_a_handle, PIPE_SHADER_FRAGMENT, &fs_a, fs_a_text);
+
+    struct pipe_shader_state fs_b;
+    const char *fs_b_text =
+       "FRAG\n"
+       "DCL SVIEW[0], 2D, FLOAT\n"
+       "DCL SAMP[0]\n"
+       "DCL OUT[0], COLOR\n"
+       "IMM[0] FLT32 { 1.5, 0.5, 0.0, 1.0 }\n"
+       "  0: TEX OUT[0], IMM[0], SAMP[0], 2D\n"
+       "  1: END\n";
+    memset(&fs_b, 0, sizeof(fs_b));
+    fs_b_handle = ctx_handle++;
+    virgl_encode_shader_state(&ctx, fs_b_handle, PIPE_SHADER_FRAGMENT, &fs_b, fs_b_text);
+
+    /* 7. Draw 1: Bind sv_a, bind sampler state [s_handle], link fs_a, and draw */
+    struct virgl_sampler_view *views_a[1] = { &sv_a };
+    virgl_encode_set_sampler_views(&ctx, PIPE_SHADER_FRAGMENT, 0, 1, views_a);
+
+    uint32_t samp_handles_a[1] = { s_handle };
+    virgl_encode_bind_sampler_states(&ctx, PIPE_SHADER_FRAGMENT, 0, 1, samp_handles_a);
+
+    virgl_encode_bind_shader(&ctx, fs_a_handle, PIPE_SHADER_FRAGMENT);
+    memset(handles, 0, sizeof(handles));
+    handles[PIPE_SHADER_VERTEX] = vs_handle;
+    handles[PIPE_SHADER_FRAGMENT] = fs_a_handle;
+    virgl_encode_link_shader(&ctx, handles);
+
+    memset(&info, 0, sizeof(info));
+    info.count = 3;
+    info.mode = PIPE_PRIM_TRIANGLES;
+    virgl_encoder_draw_vbo(&ctx, &info);
+
+    ret = testvirgl_ctx_send_cmdbuf(&ctx);
+    ck_assert_int_eq(ret, 0);
+
+    testvirgl_reset_fence();
+    virgl_renderer_create_fence(1, ctx.ctx_id);
+    do {
+       virgl_renderer_poll();
+       if (testvirgl_get_last_fence() >= 1)
+          break;
+       nanosleep((struct timespec[]){{0, 50000}}, NULL);
+    } while (1);
+
+    memset(&box, 0, sizeof(box));
+    box.w = 1;
+    box.h = 1;
+    box.d = 1;
+    ret = virgl_renderer_transfer_read_iov(cb_res.handle, ctx.ctx_id, 0, 200, 0, &box, 0, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+
+    /* 8. Draw 2: Bind sv_b, bind NULL sampler state [0], link fs_b, and draw */
+    struct virgl_sampler_view *views_b[1] = { &sv_b };
+    virgl_encode_set_sampler_views(&ctx, PIPE_SHADER_FRAGMENT, 0, 1, views_b);
+
+    uint32_t samp_handles_b[1] = { 0 };
+    virgl_encode_bind_sampler_states(&ctx, PIPE_SHADER_FRAGMENT, 0, 1, samp_handles_b);
+
+    virgl_encode_bind_shader(&ctx, fs_b_handle, PIPE_SHADER_FRAGMENT);
+    handles[PIPE_SHADER_FRAGMENT] = fs_b_handle;
+    virgl_encode_link_shader(&ctx, handles);
+
+    virgl_encoder_draw_vbo(&ctx, &info);
+
+    /* 9. Send cmdbuf and wait for fence */
+    ret = testvirgl_ctx_send_cmdbuf(&ctx);
+    ck_assert_int_eq(ret, 0);
+
+    testvirgl_reset_fence();
+    virgl_renderer_create_fence(1, ctx.ctx_id);
+    do {
+       virgl_renderer_poll();
+       if (testvirgl_get_last_fence() >= 1)
+          break;
+       nanosleep((struct timespec[]){{0, 50000}}, NULL);
+    } while (1);
+
+    /* 10. Read back pixel (0, 0) and assert green (0xff00ff00) */
+    memset(&box, 0, sizeof(box));
+    box.w = 1;
+    box.h = 1;
+    box.d = 1;
+    ret = virgl_renderer_transfer_read_iov(cb_res.handle, ctx.ctx_id, 0, 200, 0, &box, 0, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+
+    uint32_t *ptr = cb_res.iovs[0].iov_base;
+    ck_assert_uint_eq(ptr[0], 0xff00ff00);
+
+    /* Cleanup */
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, cb_res.handle);
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, res_a.handle);
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, res_b.handle);
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, vbo.handle);
+
+    testvirgl_destroy_backed_res(&vbo);
+    virgl_renderer_resource_unref(res_a.handle);
+    virgl_renderer_resource_unref(res_b.handle);
+    testvirgl_destroy_backed_res(&cb_res);
+
+    testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
 static Suite *virgl_init_suite(void)
 {
   Suite *s;
@@ -2434,6 +2772,7 @@ static Suite *virgl_init_suite(void)
   tcase_add_test(tc_core, virgl_test_query);
   tcase_add_test(tc_core, virgl_test_s8_uint_stencil_clear_and_draw);
   tcase_add_test(tc_core, virgl_test_clear_partial_integer_mrt);
+  tcase_add_test(tc_core, virgl_test_null_sampler_state_unbinds_previous_sampler);
 
   suite_add_tcase(s, tc_core);
   return s;
