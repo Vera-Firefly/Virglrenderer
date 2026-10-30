@@ -7260,6 +7260,12 @@ static void vrend_free_sync_thread(void)
    mtx_destroy(&vrend_state.poll_mutex);
 }
 
+static void vrend_ensure_hw_ctx0(void)
+{
+   if (!vrend_state.current_hw_ctx && vrend_state.ctx0 && vrend_state.ctx0->sub)
+      vrend_renderer_force_ctx_0();
+}
+
 static void free_fence_locked(struct vrend_fence *fence)
 {
    list_del(&fence->fences);
@@ -7269,6 +7275,10 @@ static void free_fence_locked(struct vrend_fence *fence)
    } else
 #endif
    {
+      bool is_sync_thread = vrend_state.sync_thread &&
+                            thrd_equal(thrd_current(), vrend_state.sync_thread);
+      if (!is_sync_thread)
+         vrend_ensure_hw_ctx0();
       glDeleteSync(fence->glsyncobj);
    }
    free(fence);
@@ -7320,7 +7330,7 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
    bool done = false;
    int timeout = can_block ? 1000000000 : 0;
    do {
-      GLenum glret = glClientWaitSync(fence->glsyncobj, 0, timeout);
+      GLenum glret = glClientWaitSync(fence->glsyncobj, GL_SYNC_FLUSH_COMMANDS_BIT, timeout);
       if (glret == GL_WAIT_FAILED) {
          virgl_warn("Wait sync failed: illegal fence object %p\n", (void*) fence->glsyncobj);
       }
@@ -7846,6 +7856,7 @@ vrend_renderer_fini(void)
 
    vrend_destroy_context(vrend_state.ctx0);
 
+   vrend_state.ctx0 = NULL;
    vrend_state.current_ctx = NULL;
    vrend_state.current_hw_ctx = NULL;
 
@@ -8963,6 +8974,8 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args 
 
 void vrend_renderer_resource_destroy(struct vrend_resource *res)
 {
+   vrend_ensure_hw_ctx0();
+
    if (has_bit(res->storage_bits, VREND_STORAGE_GL_TEXTURE)) {
       glDeleteTextures(1, &res->gl_id);
    } else if (has_bit(res->storage_bits, VREND_STORAGE_GL_BUFFER)) {
