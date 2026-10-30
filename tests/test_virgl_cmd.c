@@ -2257,6 +2257,146 @@ START_TEST(virgl_test_s8_uint_stencil_clear_and_draw)
 }
 END_TEST
 
+START_TEST(virgl_test_clear_partial_integer_mrt)
+{
+    struct virgl_context ctx;
+    struct virgl_resource res0, res1;
+    struct virgl_surface surf0, surf1;
+    struct virgl_renderer_resource_create_args args0, args1;
+    struct pipe_framebuffer_state fb_state;
+    union pipe_color_union zero_color, uint_color;
+    struct pipe_box box;
+    uint32_t res_size;
+    int ret;
+
+    ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+    ck_assert_int_eq(ret, 0);
+
+    /* 1. Create res0 (PIPE_FORMAT_R32G32B32A32_UINT, 4x4) */
+    memset(&args0, 0, sizeof(args0));
+    args0.handle = 1;
+    args0.target = PIPE_TEXTURE_2D;
+    args0.format = PIPE_FORMAT_R32G32B32A32_UINT;
+    args0.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+    args0.width = 4;
+    args0.height = 4;
+    args0.depth = 1;
+    args0.array_size = 1;
+    ret = virgl_renderer_resource_create(&args0, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+    res0.handle = args0.handle;
+    res0.base.target = args0.target;
+    res0.base.format = args0.format;
+    res_size = args0.width * args0.height * util_format_get_blocksize(res0.base.format);
+    res0.iovs = malloc(sizeof(struct iovec));
+    res0.iovs[0].iov_base = malloc(res_size);
+    res0.iovs[0].iov_len = res_size;
+    res0.niovs = 1;
+    memset(res0.iovs[0].iov_base, 0, res_size);
+    virgl_renderer_resource_attach_iov(res0.handle, res0.iovs, res0.niovs);
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, res0.handle);
+
+    memset(&surf0, 0, sizeof(surf0));
+    surf0.base.format = args0.format;
+    surf0.handle = 1;
+    surf0.base.texture = &res0.base;
+    virgl_encoder_create_surface(&ctx, surf0.handle, &res0, &surf0.base);
+
+    /* 2. Create res1 (PIPE_FORMAT_R32G32B32A32_UINT, 4x4) */
+    memset(&args1, 0, sizeof(args1));
+    args1.handle = 2;
+    args1.target = PIPE_TEXTURE_2D;
+    args1.format = PIPE_FORMAT_R32G32B32A32_UINT;
+    args1.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+    args1.width = 4;
+    args1.height = 4;
+    args1.depth = 1;
+    args1.array_size = 1;
+    ret = virgl_renderer_resource_create(&args1, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+    res1.handle = args1.handle;
+    res1.base.target = args1.target;
+    res1.base.format = args1.format;
+    res1.iovs = malloc(sizeof(struct iovec));
+    res1.iovs[0].iov_base = malloc(res_size);
+    res1.iovs[0].iov_len = res_size;
+    res1.niovs = 1;
+    memset(res1.iovs[0].iov_base, 0, res_size);
+    virgl_renderer_resource_attach_iov(res1.handle, res1.iovs, res1.niovs);
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, res1.handle);
+
+    memset(&surf1, 0, sizeof(surf1));
+    surf1.base.format = args1.format;
+    surf1.handle = 2;
+    surf1.base.texture = &res1.base;
+    virgl_encoder_create_surface(&ctx, surf1.handle, &res1, &surf1.base);
+
+    /* 3. Bind both surfaces to the framebuffer */
+    memset(&fb_state, 0, sizeof(fb_state));
+    fb_state.nr_cbufs = 2;
+    fb_state.zsbuf = NULL;
+    fb_state.cbufs[0] = &surf0.base;
+    fb_state.cbufs[1] = &surf1.base;
+    virgl_encoder_set_framebuffer_state(&ctx, &fb_state);
+
+    /* 4. First clear both (PIPE_CLEAR_COLOR0 | PIPE_CLEAR_COLOR1) to {0, 0, 0, 0} */
+    memset(&zero_color, 0, sizeof(zero_color));
+    virgl_encode_clear(&ctx, PIPE_CLEAR_COLOR0 | PIPE_CLEAR_COLOR1, &zero_color, 0.0, 0);
+
+    /* 5. Clear only PIPE_CLEAR_COLOR0 to {42, 7, 13, 99} */
+    memset(&uint_color, 0, sizeof(uint_color));
+    uint_color.ui[0] = 42;
+    uint_color.ui[1] = 7;
+    uint_color.ui[2] = 13;
+    uint_color.ui[3] = 99;
+    virgl_encode_clear(&ctx, PIPE_CLEAR_COLOR0, &uint_color, 0.0, 0);
+
+    /* 6. Readback both res0 and res1 */
+    memset(&box, 0, sizeof(box));
+    box.x = 0;
+    box.y = 0;
+    box.z = 0;
+    box.width = 4;
+    box.height = 4;
+    box.depth = 1;
+    virgl_encoder_transfer(&ctx, &res0, 0, 0, &box, 0, VIRGL_TRANSFER_FROM_HOST);
+    virgl_encoder_transfer(&ctx, &res1, 0, 0, &box, 0, VIRGL_TRANSFER_FROM_HOST);
+
+    ret = testvirgl_ctx_send_cmdbuf(&ctx);
+    ck_assert_int_eq(ret, 0);
+
+    testvirgl_reset_fence();
+    virgl_renderer_create_fence(1, ctx.ctx_id);
+    do {
+       virgl_renderer_poll();
+       if (testvirgl_get_last_fence() >= 1)
+          break;
+       nanosleep((struct timespec[]){{0, 50000}}, NULL);
+    } while (1);
+
+    uint32_t *ptr = res0.iovs[0].iov_base;
+    ck_assert_uint_eq(ptr[0], 42);
+    ck_assert_uint_eq(ptr[1], 7);
+    ck_assert_uint_eq(ptr[2], 13);
+    ck_assert_uint_eq(ptr[3], 99);
+
+    uint32_t *ptr1 = (uint32_t *)res1.iovs[0].iov_base;
+    ck_assert_uint_eq(ptr1[0], 0);
+    ck_assert_uint_eq(ptr1[1], 0);
+    ck_assert_uint_eq(ptr1[2], 0);
+    ck_assert_uint_eq(ptr1[3], 0);
+
+    /* Cleanup */
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, res0.handle);
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, res1.handle);
+
+    testvirgl_destroy_backed_res(&res0);
+    testvirgl_destroy_backed_res(&res1);
+
+    testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
 static Suite *virgl_init_suite(void)
 {
   Suite *s;
@@ -2293,6 +2433,7 @@ static Suite *virgl_init_suite(void)
   tcase_add_test(tc_core, virgl_test_bind_images_shader_fail_layers);
   tcase_add_test(tc_core, virgl_test_query);
   tcase_add_test(tc_core, virgl_test_s8_uint_stencil_clear_and_draw);
+  tcase_add_test(tc_core, virgl_test_clear_partial_integer_mrt);
 
   suite_add_tcase(s, tc_core);
   return s;

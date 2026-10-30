@@ -4849,15 +4849,13 @@ void vrend_clear(struct vrend_context *ctx, unsigned buffers,
          while (mask) {
             int i = u_bit_scan(&mask);
             if (i < PIPE_MAX_COLOR_BUFS && sub_ctx->surf[i] &&
-                util_format_is_pure_uint(sub_ctx->surf[i] &&
-                                         sub_ctx->surf[i]->format))
-                glClearBufferuiv(GL_COLOR, i, (GLuint *)colorf);
+                util_format_is_pure_uint(sub_ctx->surf[i]->format))
+               glClearBufferuiv(GL_COLOR, i, (GLuint *)colorf);
             else if (i < PIPE_MAX_COLOR_BUFS && sub_ctx->surf[i] &&
-                     util_format_is_pure_sint(sub_ctx->surf[i] &&
-                                              sub_ctx->surf[i]->format))
-                glClearBufferiv(GL_COLOR, i, (GLint *)colorf);
+                     util_format_is_pure_sint(sub_ctx->surf[i]->format))
+               glClearBufferiv(GL_COLOR, i, (GLint *)colorf);
             else
-                glClearBufferfv(GL_COLOR, i, (GLfloat *)colorf);
+               glClearBufferfv(GL_COLOR, i, (GLfloat *)colorf);
          }
       } else
          bits |= GL_COLOR_BUFFER_BIT;
