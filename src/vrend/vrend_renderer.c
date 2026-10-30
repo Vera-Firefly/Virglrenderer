@@ -3034,6 +3034,18 @@ void vrend_fb_bind_texture_id(struct vrend_resource *res,
                                 GL_TEXTURE_2D, 0, 0);
          break;
       }
+   } else if (attachment == GL_STENCIL_ATTACHMENT) {
+      switch (res->target) {
+      case GL_TEXTURE_1D:
+         glFramebufferTexture1D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                GL_TEXTURE_1D, 0, 0);
+         break;
+      case GL_TEXTURE_2D:
+      default:
+         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                GL_TEXTURE_2D, 0, 0);
+         break;
+      }
    }
 }
 
@@ -4960,6 +4972,12 @@ void vrend_clear_surface(struct vrend_context *ctx, uint32_t surf_handle,
                           0, 0);
    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
                           GL_TEXTURE_2D, 0, 0);
+   if (vrend_format_is_ds(surf->format)) {
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,
+                             GL_TEXTURE_2D, 0, 0);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                             GL_TEXTURE_2D, 0, 0);
+   }
    glBindFramebuffer(GL_FRAMEBUFFER, ctx->sub->fb_id);
 
    if (render_condition_enabled == false)

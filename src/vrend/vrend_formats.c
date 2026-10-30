@@ -91,6 +91,7 @@ static struct vrend_format_table base_depth_formats[] =
     /* this is probably a separate format */
     { VIRGL_FORMAT_Z32_FLOAT_S8X24_UINT, GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, NO_SWIZZLE, view_class_unsupported },
     { VIRGL_FORMAT_X24S8_UINT, GL_STENCIL_INDEX8, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, NO_SWIZZLE, view_class_unsupported },
+    { VIRGL_FORMAT_S8_UINT, GL_STENCIL_INDEX8, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, NO_SWIZZLE, view_class_unsupported },
   };
 
 static struct vrend_format_table gl_z32_format[] = {
@@ -474,13 +475,17 @@ static void vrend_add_formats(struct vrend_format_table *table, int num_entries)
       }
     }
 
+    GLenum attachment;
+
     if (table[i].format < VIRGL_FORMAT_MAX  && util_format_is_depth_or_stencil(table[i].format)) {
       const struct util_format_description *desc = util_format_description(table[i].format);
-      GLenum attachment;
 
-      if (util_format_has_stencil(desc))
-        attachment = GL_DEPTH_STENCIL_ATTACHMENT;
-      else
+      if (util_format_has_stencil(desc)) {
+        if (util_format_has_depth(desc))
+          attachment = GL_DEPTH_STENCIL_ATTACHMENT;
+        else
+          attachment = GL_STENCIL_ATTACHMENT;
+      } else
         attachment = GL_DEPTH_ATTACHMENT;
       glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, tex_id, 0);
 
@@ -489,13 +494,15 @@ static void vrend_add_formats(struct vrend_format_table *table, int num_entries)
       buffers = GL_NONE;
       glDrawBuffers(1, &buffers);
     } else {
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_id, 0);
+      attachment = GL_COLOR_ATTACHMENT0;
+      glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, tex_id, 0);
 
       buffers = GL_COLOR_ATTACHMENT0;
       glDrawBuffers(1, &buffers);
     }
 
     status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0);
     binding = VIRGL_BIND_SAMPLER_VIEW;
     if (status == GL_FRAMEBUFFER_COMPLETE)
        binding |= is_depth ? VIRGL_BIND_DEPTH_STENCIL : VIRGL_BIND_RENDER_TARGET;

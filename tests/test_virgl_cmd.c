@@ -29,6 +29,7 @@
 #include "virgl_hw.h"
 #include "virgl_iov.h"
 #include "util/u_formats.h"
+#include "util/u_format.h"
 #include "testvirgl_encode.h"
 #include "virgl_protocol.h"
 #include "util/u_memory.h"
@@ -1970,6 +1971,292 @@ START_TEST(virgl_test_draw_vbo_fail_not_recoverable)
 }
 END_TEST
 
+static void virgl_encode_clear_surface(struct virgl_context *ctx,
+                                       uint32_t surf_handle,
+                                       unsigned buffers,
+                                       const union pipe_color_union *color,
+                                       unsigned dstx, unsigned dsty,
+                                       unsigned width, unsigned height)
+{
+   virgl_encoder_write_dword(ctx->cbuf, VIRGL_CMD0(VIRGL_CCMD_CLEAR_SURFACE, 0, VIRGL_CLEAR_SURFACE_SIZE));
+   virgl_encoder_write_dword(ctx->cbuf, VIRGL_CLEAR_SURFACE_S0_BUFFERS(buffers));
+   virgl_encoder_write_dword(ctx->cbuf, surf_handle);
+   for (int i = 0; i < 4; i++)
+      virgl_encoder_write_dword(ctx->cbuf, color->ui[i]);
+   virgl_encoder_write_dword(ctx->cbuf, dstx);
+   virgl_encoder_write_dword(ctx->cbuf, dsty);
+   virgl_encoder_write_dword(ctx->cbuf, width);
+   virgl_encoder_write_dword(ctx->cbuf, height);
+}
+
+START_TEST(virgl_test_s8_uint_stencil_clear_and_draw)
+{
+    struct virgl_context ctx;
+    struct virgl_resource cb_res, zs_res, vbo;
+    struct virgl_surface cbsurf, zsurf;
+    struct virgl_renderer_resource_create_args cb_args, zs_args;
+    struct pipe_framebuffer_state fb_state;
+    struct pipe_vertex_element ve[1];
+    struct pipe_vertex_buffer vbuf;
+    int ve_handle, vs_handle, fs_green_handle, fs_blue_handle;
+    int blend_handle, dsa_handle, rs_handle;
+    int ctx_handle = 1;
+    union pipe_color_union red_color, ds_color;
+    struct virgl_box box;
+    uint32_t handles[PIPE_SHADER_TYPES];
+    int ret;
+
+    static const float draw_verts[3][4] = {
+       { -1.0f, -1.0f, 0.0f, 1.0f },
+       {  3.0f, -1.0f, 0.0f, 1.0f },
+       { -1.0f,  3.0f, 0.0f, 1.0f },
+    };
+
+    ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+    ck_assert_int_eq(ret, 0);
+
+    /* 1. Create color resource PIPE_FORMAT_B8G8R8A8_UNORM */
+    memset(&cb_args, 0, sizeof(cb_args));
+    cb_args.handle = 1;
+    cb_args.target = PIPE_TEXTURE_2D;
+    cb_args.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    cb_args.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+    cb_args.width = 50;
+    cb_args.height = 50;
+    cb_args.depth = 1;
+    cb_args.array_size = 1;
+    ret = virgl_renderer_resource_create(&cb_args, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+    cb_res.handle = cb_args.handle;
+    cb_res.base.target = cb_args.target;
+    cb_res.base.format = cb_args.format;
+    uint32_t cb_size = cb_args.width * cb_args.height * util_format_get_blocksize(cb_res.base.format);
+    cb_res.iovs = malloc(sizeof(struct iovec));
+    cb_res.iovs[0].iov_base = malloc(cb_size);
+    cb_res.iovs[0].iov_len = cb_size;
+    cb_res.niovs = 1;
+    virgl_renderer_resource_attach_iov(cb_res.handle, cb_res.iovs, cb_res.niovs);
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, cb_res.handle);
+
+    memset(&cbsurf, 0, sizeof(cbsurf));
+    cbsurf.base.format = cb_args.format;
+    cbsurf.handle = ctx_handle++;
+    cbsurf.base.texture = &cb_res.base;
+    virgl_encoder_create_surface(&ctx, cbsurf.handle, &cb_res, &cbsurf.base);
+
+    /* 2. Create depth/stencil resource PIPE_FORMAT_S8_UINT */
+    memset(&zs_args, 0, sizeof(zs_args));
+    zs_args.handle = 2;
+    zs_args.target = PIPE_TEXTURE_2D;
+    zs_args.format = PIPE_FORMAT_S8_UINT;
+    zs_args.bind = PIPE_BIND_DEPTH_STENCIL;
+    zs_args.width = 50;
+    zs_args.height = 50;
+    zs_args.depth = 1;
+    zs_args.array_size = 1;
+    ret = virgl_renderer_resource_create(&zs_args, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+    zs_res.handle = zs_args.handle;
+    zs_res.base.target = zs_args.target;
+    zs_res.base.format = zs_args.format;
+    uint32_t zs_size = zs_args.width * zs_args.height * util_format_get_blocksize(zs_res.base.format);
+    zs_res.iovs = malloc(sizeof(struct iovec));
+    zs_res.iovs[0].iov_base = malloc(zs_size);
+    zs_res.iovs[0].iov_len = zs_size;
+    zs_res.niovs = 1;
+    virgl_renderer_resource_attach_iov(zs_res.handle, zs_res.iovs, zs_res.niovs);
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, zs_res.handle);
+
+    memset(&zsurf, 0, sizeof(zsurf));
+    zsurf.base.format = zs_args.format;
+    zsurf.handle = ctx_handle++;
+    zsurf.base.texture = &zs_res.base;
+    virgl_encoder_create_surface(&ctx, zsurf.handle, &zs_res, &zsurf.base);
+
+    /* 3. Bind framebuffer state */
+    memset(&fb_state, 0, sizeof(fb_state));
+    fb_state.nr_cbufs = 1;
+    fb_state.cbufs[0] = &cbsurf.base;
+    fb_state.zsbuf = &zsurf.base;
+    virgl_encoder_set_framebuffer_state(&ctx, &fb_state);
+
+    /* 4. Clear color to red and stencil to 0 */
+    red_color.f[0] = 1.0f;
+    red_color.f[1] = 0.0f;
+    red_color.f[2] = 0.0f;
+    red_color.f[3] = 1.0f;
+    virgl_encode_clear(&ctx, PIPE_CLEAR_COLOR0 | PIPE_CLEAR_STENCIL, &red_color, 0.0, 0);
+
+    /* Also test VIRGL_CCMD_CLEAR_SURFACE on zsurf */
+    memset(&ds_color, 0, sizeof(ds_color));
+    ds_color.ui[3] = 1; /* stencil = 1 */
+    virgl_encode_clear_surface(&ctx, zsurf.handle, PIPE_CLEAR_STENCIL, &ds_color, 0, 0, 50, 50);
+
+    /* 5. Set up vertex buffer and elements */
+    ve_handle = ctx_handle++;
+    memset(ve, 0, sizeof(ve));
+    ve[0].src_offset = 0;
+    ve[0].src_format = PIPE_FORMAT_R32G32B32A32_FLOAT;
+    virgl_encoder_create_vertex_elements(&ctx, ve_handle, 1, ve);
+    virgl_encode_bind_object(&ctx, ve_handle, VIRGL_OBJECT_VERTEX_ELEMENTS);
+
+    ret = testvirgl_create_backed_simple_buffer(&vbo, 3, sizeof(draw_verts), PIPE_BIND_VERTEX_BUFFER);
+    ck_assert_int_eq(ret, 0);
+    virgl_renderer_ctx_attach_resource(ctx.ctx_id, vbo.handle);
+
+    memset(&box, 0, sizeof(box));
+    box.w = sizeof(draw_verts);
+    box.h = 1;
+    box.d = 1;
+    virgl_encoder_inline_write(&ctx, &vbo, 0, 0, (struct pipe_box *)&box, draw_verts, box.w, 0);
+
+    memset(&vbuf, 0, sizeof(vbuf));
+    vbuf.stride = 4 * sizeof(float);
+    vbuf.buffer_offset = 0;
+    vbuf.buffer = &vbo.base;
+    virgl_encoder_set_vertex_buffers(&ctx, 1, &vbuf);
+
+    /* 6. Shaders */
+    {
+       struct pipe_shader_state vs;
+       const char *vs_text =
+          "VERT\n"
+          "DCL IN[0]\n"
+          "DCL OUT[0], POSITION\n"
+          "  0: MOV OUT[0], IN[0]\n"
+          "  1: END\n";
+       memset(&vs, 0, sizeof(vs));
+       vs_handle = ctx_handle++;
+       virgl_encode_shader_state(&ctx, vs_handle, PIPE_SHADER_VERTEX, &vs, vs_text);
+       virgl_encode_bind_shader(&ctx, vs_handle, PIPE_SHADER_VERTEX);
+    }
+    {
+       struct pipe_shader_state fs;
+       const char *fs_text =
+          "FRAG\n"
+          "DCL OUT[0], COLOR\n"
+          "IMM[0] FLT32 { 0.0, 1.0, 0.0, 1.0 }\n"
+          "  0: MOV OUT[0], IMM[0]\n"
+          "  1: END\n";
+       memset(&fs, 0, sizeof(fs));
+       fs_green_handle = ctx_handle++;
+       virgl_encode_shader_state(&ctx, fs_green_handle, PIPE_SHADER_FRAGMENT, &fs, fs_text);
+    }
+    {
+       struct pipe_shader_state fs;
+       const char *fs_text =
+          "FRAG\n"
+          "DCL OUT[0], COLOR\n"
+          "IMM[0] FLT32 { 0.0, 0.0, 1.0, 1.0 }\n"
+          "  0: MOV OUT[0], IMM[0]\n"
+          "  1: END\n";
+       memset(&fs, 0, sizeof(fs));
+       fs_blue_handle = ctx_handle++;
+       virgl_encode_shader_state(&ctx, fs_blue_handle, PIPE_SHADER_FRAGMENT, &fs, fs_text);
+    }
+
+    /* 7. Blend state */
+    blend_handle = ctx_handle++;
+    struct pipe_blend_state blend;
+    memset(&blend, 0, sizeof(blend));
+    blend.rt[0].colormask = PIPE_MASK_RGBA;
+    virgl_encode_blend_state(&ctx, blend_handle, &blend);
+    virgl_encode_bind_object(&ctx, blend_handle, VIRGL_OBJECT_BLEND);
+
+    /* 8. Depth Stencil Alpha state: stencil test EQUAL */
+    dsa_handle = ctx_handle++;
+    struct pipe_depth_stencil_alpha_state dsa;
+    memset(&dsa, 0, sizeof(dsa));
+    dsa.stencil[0].enabled = 1;
+    dsa.stencil[0].func = PIPE_FUNC_EQUAL;
+    dsa.stencil[0].valuemask = 0xff;
+    dsa.stencil[0].writemask = 0xff;
+    virgl_encode_dsa_state(&ctx, dsa_handle, &dsa);
+    virgl_encode_bind_object(&ctx, dsa_handle, VIRGL_OBJECT_DSA);
+
+    /* 9. Rasterizer state */
+    rs_handle = ctx_handle++;
+    struct pipe_rasterizer_state rasterizer;
+    memset(&rasterizer, 0, sizeof(rasterizer));
+    rasterizer.cull_face = PIPE_FACE_NONE;
+    rasterizer.half_pixel_center = 1;
+    rasterizer.bottom_edge_rule = 1;
+    rasterizer.depth_clip = 1;
+    virgl_encode_rasterizer_state(&ctx, rs_handle, &rasterizer);
+    virgl_encode_bind_object(&ctx, rs_handle, VIRGL_OBJECT_RASTERIZER);
+
+    /* 10. Viewport state */
+    struct pipe_viewport_state vp;
+    memset(&vp, 0, sizeof(vp));
+    vp.scale[0] = 25.0f;
+    vp.scale[1] = 25.0f;
+    vp.scale[2] = 0.5f;
+    vp.translate[0] = 25.0f;
+    vp.translate[1] = 25.0f;
+    vp.translate[2] = 0.5f;
+    virgl_encoder_set_viewport_states(&ctx, 0, 1, &vp);
+
+    /* 11. Draw 1: green with stencil_ref = 1 (should PASS: 1 == 1) */
+    struct pipe_stencil_ref sref1 = { .ref_value = {1, 1} };
+    virgl_encoder_set_stencil_ref(&ctx, &sref1);
+    virgl_encode_bind_shader(&ctx, fs_green_handle, PIPE_SHADER_FRAGMENT);
+    memset(handles, 0, sizeof(handles));
+    handles[PIPE_SHADER_VERTEX] = vs_handle;
+    handles[PIPE_SHADER_FRAGMENT] = fs_green_handle;
+    virgl_encode_link_shader(&ctx, handles);
+
+    struct pipe_draw_info info;
+    memset(&info, 0, sizeof(info));
+    info.count = 3;
+    info.mode = PIPE_PRIM_TRIANGLES;
+    virgl_encoder_draw_vbo(&ctx, &info);
+
+    /* 12. Draw 2: blue with stencil_ref = 2 (should FAIL stencil test: 2 != 1) */
+    struct pipe_stencil_ref sref2 = { .ref_value = {2, 2} };
+    virgl_encoder_set_stencil_ref(&ctx, &sref2);
+    virgl_encode_bind_shader(&ctx, fs_blue_handle, PIPE_SHADER_FRAGMENT);
+    handles[PIPE_SHADER_FRAGMENT] = fs_blue_handle;
+    virgl_encode_link_shader(&ctx, handles);
+
+    virgl_encoder_draw_vbo(&ctx, &info);
+
+    /* Send command buffer and sync fence */
+    ret = testvirgl_ctx_send_cmdbuf(&ctx);
+    ck_assert_int_eq(ret, 0);
+
+    testvirgl_reset_fence();
+    virgl_renderer_create_fence(1, ctx.ctx_id);
+    do {
+       virgl_renderer_poll();
+       if (testvirgl_get_last_fence() >= 1)
+          break;
+       nanosleep((struct timespec[]){{0, 50000}}, NULL);
+    } while (1);
+
+    /* Read back pixel (0, 0) and assert green */
+    memset(&box, 0, sizeof(box));
+    box.w = 1;
+    box.h = 1;
+    box.d = 1;
+    ret = virgl_renderer_transfer_read_iov(cb_res.handle, ctx.ctx_id, 0, 0, 0, &box, 0, NULL, 0);
+    ck_assert_int_eq(ret, 0);
+
+    uint32_t *ptr = cb_res.iovs[0].iov_base;
+    ck_assert_uint_eq(ptr[0], test_green);
+
+    /* Cleanup */
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, cb_res.handle);
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, zs_res.handle);
+    virgl_renderer_ctx_detach_resource(ctx.ctx_id, vbo.handle);
+
+    testvirgl_destroy_backed_res(&vbo);
+    testvirgl_destroy_backed_res(&zs_res);
+    testvirgl_destroy_backed_res(&cb_res);
+
+    testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
 static Suite *virgl_init_suite(void)
 {
   Suite *s;
@@ -2005,6 +2292,7 @@ static Suite *virgl_init_suite(void)
   tcase_add_test(tc_core, virgl_test_bind_images_shader_pass);
   tcase_add_test(tc_core, virgl_test_bind_images_shader_fail_layers);
   tcase_add_test(tc_core, virgl_test_query);
+  tcase_add_test(tc_core, virgl_test_s8_uint_stencil_clear_and_draw);
 
   suite_add_tcase(s, tc_core);
   return s;
