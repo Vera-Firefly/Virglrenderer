@@ -1687,13 +1687,18 @@ static int bind_sampler_locs(struct vrend_linked_shader_program *sprog,
 static void bind_const_locs(struct vrend_linked_shader_program *sprog,
                             enum pipe_shader_type shader_type)
 {
-  if (sprog->ss[shader_type]->sel->sinfo.num_consts) {
-     char name[32];
-     snprintf(name, 32, "%sconst0", pipe_shader_to_prefix(shader_type));
-     sprog->const_location[shader_type] = vrend_get_uniform_location(sprog, name,
-                                                                     shader_type);
-  } else
-     sprog->const_location[shader_type] = -1;
+   if (sprog->ss[shader_type]->sel->sinfo.num_consts) {
+      char name[32];
+      const char *prefix = pipe_shader_to_prefix(shader_type);
+      snprintf(name, 32, "%sconst0", prefix);
+      sprog->const_location[shader_type] = vrend_get_uniform_location(sprog, name,
+                                                                      shader_type);
+      if (sprog->const_location[shader_type] == -1) {
+         snprintf(name, 32, "%sconst0[0]", prefix);
+         sprog->const_location[shader_type] = vrend_get_uniform_location(sprog, name, shader_type);
+      }
+   } else
+      sprog->const_location[shader_type] = -1;
 }
 
 static inline GLuint
@@ -3496,24 +3501,33 @@ void vrend_set_constants(struct vrend_context *ctx,
                          const float *data)
 {
    struct vrend_constants *consts;
+   uint32_t alloc_consts = ALIGN_POT(num_constant, 4);
 
    consts = &ctx->sub->consts[shader];
    ctx->sub->const_dirty[shader] = true;
 
+   if (alloc_consts == 0) {
+      consts->num_consts = 0;
+      return;
+   }
+
    /* avoid reallocations by only growing the buffer */
-   if (consts->num_allocated_consts < num_constant) {
+   if (consts->num_allocated_consts < alloc_consts) {
       free(consts->consts);
-      consts->consts = malloc(num_constant * sizeof(float));
+      consts->consts = calloc(alloc_consts, sizeof(uint32_t));
       if (!consts->consts) {
          consts->num_allocated_consts = 0;
+         consts->num_consts = 0;
          return;
       }
 
-      consts->num_allocated_consts = num_constant;
+      consts->num_allocated_consts = alloc_consts;
    }
 
-   if (num_constant > 0)
-      memcpy(consts->consts, data, num_constant * sizeof(unsigned int));
+   memcpy(consts->consts, data, num_constant * sizeof(uint32_t));
+
+   if (alloc_consts > num_constant)
+      memset(&consts->consts[num_constant], 0, (alloc_consts - num_constant) * sizeof(uint32_t));
 
    consts->num_consts = num_constant;
 }
@@ -5372,13 +5386,17 @@ static GLuint vrend_draw_bind_ubo_shader(struct vrend_sub_context *sub_ctx,
 static void vrend_draw_bind_const_shader(struct vrend_sub_context *sub_ctx,
                                          int shader_type, bool new_program)
 {
-   if (sub_ctx->consts[shader_type].consts &&
-       sub_ctx->shaders[shader_type] &&
+   if (!sub_ctx->consts[shader_type].consts || !sub_ctx->consts[shader_type].num_consts)
+      return;
+
+   if (sub_ctx->shaders[shader_type] &&
        (sub_ctx->prog->const_location[shader_type] != -1) &&
        (sub_ctx->const_dirty[shader_type] || new_program)) {
+      uint32_t num_vec4 = MIN2((uint32_t)sub_ctx->shaders[shader_type]->sinfo.num_consts,
+                               DIV_ROUND_UP(sub_ctx->consts[shader_type].num_consts, 4));
       glUniform4uiv(sub_ctx->prog->const_location[shader_type],
-            sub_ctx->shaders[shader_type]->sinfo.num_consts,
-            sub_ctx->consts[shader_type].consts);
+                    num_vec4,
+                    sub_ctx->consts[shader_type].consts);
       sub_ctx->const_dirty[shader_type] = false;
    }
 }
