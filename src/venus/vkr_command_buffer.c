@@ -142,9 +142,18 @@ vkr_dispatch_vkEndCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
 }
 
 static void
-vkr_dispatch_vkCmdBindPipeline(UNUSED struct vn_dispatch_context *dispatch,
+vkr_dispatch_vkCmdBindPipeline(struct vn_dispatch_context *dispatch,
                                struct vn_command_vkCmdBindPipeline *args)
 {
+   /* An unknown pipeline id fails the lookup and is fatal, but id 0 decodes to
+    * VK_NULL_HANDLE without an error, and the driver dereferences it.
+    */
+   if (!args->pipeline) {
+      vkr_log("vkCmdBindPipeline with VK_NULL_HANDLE pipeline");
+      vkr_context_set_fatal(dispatch->data);
+      return;
+   }
+
    VKR_CMD_CALL(CmdBindPipeline, args, args->pipelineBindPoint, args->pipeline);
 }
 
