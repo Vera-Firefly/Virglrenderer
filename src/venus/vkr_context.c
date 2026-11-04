@@ -137,15 +137,20 @@ vkr_dispatch_command(struct vn_dispatch_context *dispatch)
 {
    struct vkr_cs_decoder *dec = (struct vkr_cs_decoder *)dispatch->decoder;
 
-   /* peek at the command type; a short stream fails in vn_dispatch_command */
+   /* peek at the command type and flags; a short stream fails in vn_dispatch_command */
    VkCommandTypeEXT cmd_type = (VkCommandTypeEXT)-1;
-   if ((size_t)(dec->end - dec->cur) >= sizeof(cmd_type))
+   VkCommandFlagsEXT cmd_flags = 0;
+   if ((size_t)(dec->end - dec->cur) >= sizeof(cmd_type) + sizeof(cmd_flags)) {
       memcpy(&cmd_type, dec->cur, sizeof(cmd_type));
+      memcpy(&cmd_flags, dec->cur + sizeof(cmd_type), sizeof(cmd_flags));
+   }
    dec->lenient_type = vkr_command_destroy_type(cmd_type);
+   dec->cmd_flags = cmd_flags;
 
    vn_dispatch_command(dispatch);
 
    dec->lenient_type = VK_OBJECT_TYPE_UNKNOWN;
+   dec->cmd_flags = 0;
 }
 
 static void

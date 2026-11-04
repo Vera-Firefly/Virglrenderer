@@ -88,6 +88,9 @@ struct vkr_cs_decoder {
     * dispatchers skip, instead of being fatal.
     */
    VkObjectType lenient_type;
+
+   /* the VkCommandFlagsEXT of the command being dispatched, set by vkr_dispatch_command */
+   uint32_t cmd_flags;
 };
 
 static inline int
