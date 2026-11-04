@@ -31,7 +31,9 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
     * situation because the app does not consider the memory external.
     */
 
-   vkr_image_create_and_add(dispatch->data, args);
+   struct vkr_image *img = vkr_image_create_and_add(dispatch->data, args);
+   if (img)
+      img->tiled = args->pCreateInfo->tiling == VK_IMAGE_TILING_OPTIMAL;
 }
 
 static void
@@ -49,10 +51,15 @@ vkr_dispatch_vkGetImageMemoryRequirements(
    struct vkr_device *dev = vkr_device_from_handle(args->device);
    struct vn_device_proc_table *vk = &dev->proc_table;
 
+   const struct vkr_image *img = vkr_image_from_handle(args->image);
+
    vn_replace_vkGetImageMemoryRequirements_args_handle(args);
    vk->GetImageMemoryRequirements(args->device, args->image, args->pMemoryRequirements);
    vkr_physical_device_mem_type_spoof(dev->physical_device,
                                       &args->pMemoryRequirements->memoryTypeBits);
+   if (img && img->tiled)
+      vkr_physical_device_mem_type_spoof_tiled(
+         dev->physical_device, &args->pMemoryRequirements->memoryTypeBits);
 }
 
 static void
@@ -63,11 +70,17 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
    struct vkr_device *dev = vkr_device_from_handle(args->device);
    struct vn_device_proc_table *vk = &dev->proc_table;
 
+   const struct vkr_image *img = vkr_image_from_handle(args->pInfo->image);
+
    vn_replace_vkGetImageMemoryRequirements2_args_handle(args);
    vk->GetImageMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
    vkr_physical_device_mem_type_spoof(
       dev->physical_device,
       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+   if (img && img->tiled)
+      vkr_physical_device_mem_type_spoof_tiled(
+         dev->physical_device,
+         &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
 }
 
 static void
@@ -230,6 +243,10 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
    vkr_physical_device_mem_type_spoof(
       dev->physical_device,
       &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
+   if (args->pInfo->pCreateInfo->tiling == VK_IMAGE_TILING_OPTIMAL)
+      vkr_physical_device_mem_type_spoof_tiled(
+         dev->physical_device,
+         &args->pMemoryRequirements->memoryRequirements.memoryTypeBits);
 }
 
 static void
