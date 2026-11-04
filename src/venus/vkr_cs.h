@@ -80,6 +80,14 @@ struct vkr_cs_decoder {
 
    const uint8_t *cur;
    const uint8_t *end;
+
+   /* The type of the object a vkDestroy* or vkFree* command destroys, set by
+    * vkr_dispatch_command for that command only. Venus creates most objects
+    * asynchronously, so the guest destroys objects whose creation failed on the
+    * host; an unknown id of this type decodes to no object, which the destroy
+    * dispatchers skip, instead of being fatal.
+    */
+   VkObjectType lenient_type;
 };
 
 static inline int
@@ -314,10 +322,14 @@ vkr_cs_decoder_lookup_object(const struct vkr_cs_decoder *dec,
    obj = likely(entry) ? entry->data : NULL;
    mtx_unlock(dec->object_mutex);
    if (unlikely(!obj || obj->type != type)) {
-      if (obj)
+      if (obj) {
          vkr_log("object %" PRIu64 " has type %d, not %d", id, obj->type, type);
-      else
+      } else if (type == dec->lenient_type) {
+         vkr_log("ignoring the destroy of unknown object %" PRIu64 " of type %d", id, type);
+         return NULL;
+      } else {
          vkr_log("failed to look up object %" PRIu64 " of type %d", id, type);
+      }
       vkr_cs_decoder_set_fatal(dec);
    }
 

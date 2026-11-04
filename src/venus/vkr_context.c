@@ -71,6 +71,83 @@ vkr_dispatch_debug_log(UNUSED struct vn_dispatch_context *dispatch, const char *
    vkr_log(msg);
 }
 
+/* The type of the object a vkDestroy* or vkFree* command destroys, or
+ * VK_OBJECT_TYPE_UNKNOWN. The device and the instance are never created
+ * asynchronously and stay strict.
+ */
+static VkObjectType
+vkr_command_destroy_type(VkCommandTypeEXT cmd_type)
+{
+   switch (cmd_type) {
+   case VK_COMMAND_TYPE_vkFreeMemory_EXT:
+      return VK_OBJECT_TYPE_DEVICE_MEMORY;
+   case VK_COMMAND_TYPE_vkDestroyBuffer_EXT:
+      return VK_OBJECT_TYPE_BUFFER;
+   case VK_COMMAND_TYPE_vkDestroyBufferView_EXT:
+      return VK_OBJECT_TYPE_BUFFER_VIEW;
+   case VK_COMMAND_TYPE_vkDestroyImage_EXT:
+      return VK_OBJECT_TYPE_IMAGE;
+   case VK_COMMAND_TYPE_vkDestroyImageView_EXT:
+      return VK_OBJECT_TYPE_IMAGE_VIEW;
+   case VK_COMMAND_TYPE_vkDestroySampler_EXT:
+      return VK_OBJECT_TYPE_SAMPLER;
+   case VK_COMMAND_TYPE_vkDestroySamplerYcbcrConversion_EXT:
+      return VK_OBJECT_TYPE_SAMPLER_YCBCR_CONVERSION;
+   case VK_COMMAND_TYPE_vkDestroyFence_EXT:
+      return VK_OBJECT_TYPE_FENCE;
+   case VK_COMMAND_TYPE_vkDestroySemaphore_EXT:
+      return VK_OBJECT_TYPE_SEMAPHORE;
+   case VK_COMMAND_TYPE_vkDestroyEvent_EXT:
+      return VK_OBJECT_TYPE_EVENT;
+   case VK_COMMAND_TYPE_vkDestroyQueryPool_EXT:
+      return VK_OBJECT_TYPE_QUERY_POOL;
+   case VK_COMMAND_TYPE_vkDestroyShaderModule_EXT:
+      return VK_OBJECT_TYPE_SHADER_MODULE;
+   case VK_COMMAND_TYPE_vkDestroyPipelineCache_EXT:
+      return VK_OBJECT_TYPE_PIPELINE_CACHE;
+   case VK_COMMAND_TYPE_vkDestroyPipelineLayout_EXT:
+      return VK_OBJECT_TYPE_PIPELINE_LAYOUT;
+   case VK_COMMAND_TYPE_vkDestroyPipeline_EXT:
+      return VK_OBJECT_TYPE_PIPELINE;
+   case VK_COMMAND_TYPE_vkDestroyDescriptorSetLayout_EXT:
+      return VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT;
+   case VK_COMMAND_TYPE_vkDestroyDescriptorPool_EXT:
+      return VK_OBJECT_TYPE_DESCRIPTOR_POOL;
+   case VK_COMMAND_TYPE_vkFreeDescriptorSets_EXT:
+      return VK_OBJECT_TYPE_DESCRIPTOR_SET;
+   case VK_COMMAND_TYPE_vkDestroyDescriptorUpdateTemplate_EXT:
+      return VK_OBJECT_TYPE_DESCRIPTOR_UPDATE_TEMPLATE;
+   case VK_COMMAND_TYPE_vkDestroyFramebuffer_EXT:
+      return VK_OBJECT_TYPE_FRAMEBUFFER;
+   case VK_COMMAND_TYPE_vkDestroyRenderPass_EXT:
+      return VK_OBJECT_TYPE_RENDER_PASS;
+   case VK_COMMAND_TYPE_vkDestroyCommandPool_EXT:
+      return VK_OBJECT_TYPE_COMMAND_POOL;
+   case VK_COMMAND_TYPE_vkFreeCommandBuffers_EXT:
+      return VK_OBJECT_TYPE_COMMAND_BUFFER;
+   case VK_COMMAND_TYPE_vkDestroyAccelerationStructureKHR_EXT:
+      return VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR;
+   default:
+      return VK_OBJECT_TYPE_UNKNOWN;
+   }
+}
+
+void
+vkr_dispatch_command(struct vn_dispatch_context *dispatch)
+{
+   struct vkr_cs_decoder *dec = (struct vkr_cs_decoder *)dispatch->decoder;
+
+   /* peek at the command type; a short stream fails in vn_dispatch_command */
+   VkCommandTypeEXT cmd_type = (VkCommandTypeEXT)-1;
+   if ((size_t)(dec->end - dec->cur) >= sizeof(cmd_type))
+      memcpy(&cmd_type, dec->cur, sizeof(cmd_type));
+   dec->lenient_type = vkr_command_destroy_type(cmd_type);
+
+   vn_dispatch_command(dispatch);
+
+   dec->lenient_type = VK_OBJECT_TYPE_UNKNOWN;
+}
+
 static void
 vkr_context_init_dispatch(struct vkr_context *ctx)
 {
@@ -172,7 +249,7 @@ vkr_context_submit_cmd(struct vkr_context *ctx, const void *buffer, size_t size)
    vkr_cs_decoder_set_buffer_stream(&ctx->decoder, buffer, size);
 
    while (vkr_cs_decoder_has_command(&ctx->decoder)) {
-      vn_dispatch_command(&ctx->dispatch);
+      vkr_dispatch_command(&ctx->dispatch);
       if (vkr_context_get_fatal(ctx)) {
          vkr_log("submit_cmd: vn_dispatch_command failed");
 
