@@ -24,6 +24,7 @@
 
 /* transfer and iov related tests */
 #include <check.h>
+#include <epoxy/gl.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <virglrenderer.h>
@@ -32,6 +33,161 @@
 #include "virgl_iov.h"
 #include "virgl_protocol.h"
 #include "testvirgl_encode.h"
+
+/* Format 19 resources were previously unusable. Exercise the full transfer
+ * path through the public API, including the guest/host byte-order conversion
+ * and the requirement that an upload never rewrites the guest's iovec. */
+START_TEST(virgl_test_transfer_z24s8_roundtrip)
+{
+  struct virgl_renderer_resource_create_args args;
+  struct virgl_box box = { .x = 0, .y = 0, .z = 0, .w = 2, .h = 2, .d = 1 };
+  uint32_t upload[4] = { 0xAB123456u, 0xCD654321u, 0xEF789ABCu, 0x01234567u };
+  uint32_t expected[4], readback[4] = { 0 };
+  struct iovec w_iov = { .iov_base = upload, .iov_len = sizeof(upload) };
+  struct iovec r_iov = { .iov_base = readback, .iov_len = sizeof(readback) };
+  int ret;
+
+  memcpy(expected, upload, sizeof(upload));
+
+  memset(&args, 0, sizeof(args));
+  args.handle = 1;
+  args.target = PIPE_TEXTURE_2D;
+  args.format = VIRGL_FORMAT_Z24_UNORM_S8_UINT;
+  args.bind = PIPE_BIND_SAMPLER_VIEW;
+  args.width = 2;
+  args.height = 2;
+  args.depth = 1;
+  args.array_size = 1;
+
+  ret = virgl_renderer_resource_create(&args, NULL, 0);
+  ck_assert_int_eq(ret, 0);
+
+  virgl_renderer_ctx_attach_resource(1, args.handle);
+
+  ret = virgl_renderer_transfer_write_iov(args.handle, 1, 0, 0, 0, &box, 0, &w_iov, 1);
+  ck_assert_int_eq(ret, 0);
+  ck_assert_int_eq(memcmp(upload, expected, sizeof(upload)), 0);
+
+  /* The upload leaves the texture bound. Reading it straight from GL shows
+   * the host layout: format 20 (depth in the high 24 bits, stencil in the low
+   * 8), i.e. the guest data rotated by one byte. */
+  if (epoxy_is_desktop_gl()) {
+    const uint32_t host_expected[4] = { 0x123456ABu, 0x654321CDu,
+                                        0x789ABCEFu, 0x23456701u };
+    uint32_t host_data[4] = { 0 };
+
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL,
+                  GL_UNSIGNED_INT_24_8, host_data);
+    ck_assert_int_eq(memcmp(host_data, host_expected, sizeof(host_expected)), 0);
+  }
+
+  ret = virgl_renderer_transfer_read_iov(args.handle, 1, 0, 0, 0, &box, 0, &r_iov, 1);
+  ck_assert_int_eq(ret, 0);
+  ck_assert_int_eq(memcmp(readback, expected, sizeof(expected)), 0);
+
+  virgl_renderer_ctx_detach_resource(1, args.handle);
+  virgl_renderer_resource_unref(args.handle);
+}
+END_TEST
+
+/* glClearTexSubImage() is a fourth boundary: its clear value is a single
+ * guest texel and needs the same rotation as an upload. */
+START_TEST(virgl_test_z24s8_clear_texture)
+{
+  struct virgl_renderer_resource_create_args args;
+  struct virgl_box box = { .x = 0, .y = 0, .z = 0, .w = 1, .h = 1, .d = 1 };
+  uint32_t upload = 0;
+  struct iovec iov = { .iov_base = &upload, .iov_len = sizeof(upload) };
+  uint32_t cmd[13] = { 0 };
+  uint32_t host_data = 0;
+  int ret;
+
+  memset(&args, 0, sizeof(args));
+  args.handle = 1;
+  args.target = PIPE_TEXTURE_2D;
+  args.format = VIRGL_FORMAT_Z24_UNORM_S8_UINT;
+  args.bind = PIPE_BIND_SAMPLER_VIEW;
+  args.width = 1;
+  args.height = 1;
+  args.depth = 1;
+  args.array_size = 1;
+
+  ret = virgl_renderer_resource_create(&args, NULL, 0);
+  ck_assert_int_eq(ret, 0);
+  virgl_renderer_ctx_attach_resource(1, args.handle);
+
+  /* An upload binds the texture to GL_TEXTURE_2D for the direct read below. */
+  ret = virgl_renderer_transfer_write_iov(args.handle, 1, 0, 0, 0, &box, 0, &iov, 1);
+  ck_assert_int_eq(ret, 0);
+
+  cmd[0] = VIRGL_CMD0(VIRGL_CCMD_CLEAR_TEXTURE, 0, VIRGL_CLEAR_TEXTURE_SIZE);
+  cmd[1] = args.handle;
+  cmd[2] = 0;  /* level */
+  cmd[3] = box.x; cmd[4] = box.y; cmd[5] = box.z;
+  cmd[6] = box.w; cmd[7] = box.h; cmd[8] = box.d;
+  cmd[9] = 0xAB123456u;  /* format 19: Z=0x123456, S=0xAB */
+
+  ret = virgl_renderer_submit_cmd(cmd, 1, 13);
+  ck_assert_int_eq(ret, 0);
+
+  if (epoxy_is_desktop_gl()) {
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL,
+                  GL_UNSIGNED_INT_24_8, &host_data);
+    ck_assert(host_data == 0x123456ABu);
+  }
+
+  virgl_renderer_ctx_detach_resource(1, args.handle);
+  virgl_renderer_resource_unref(args.handle);
+}
+END_TEST
+
+/* Format 20 uses the host byte order natively, so the rotation must not be
+ * applied to it. */
+START_TEST(virgl_test_transfer_s8z24_control)
+{
+  struct virgl_renderer_resource_create_args args;
+  struct virgl_box box = { .x = 0, .y = 0, .z = 0, .w = 2, .h = 2, .d = 1 };
+  uint32_t upload[4] = { 0x123456ABu, 0x654321CDu, 0x789ABCEFu, 0x23456701u };
+  uint32_t expected[4], readback[4] = { 0 };
+  struct iovec w_iov = { .iov_base = upload, .iov_len = sizeof(upload) };
+  struct iovec r_iov = { .iov_base = readback, .iov_len = sizeof(readback) };
+  int ret;
+
+  memcpy(expected, upload, sizeof(upload));
+
+  memset(&args, 0, sizeof(args));
+  args.handle = 1;
+  args.target = PIPE_TEXTURE_2D;
+  args.format = VIRGL_FORMAT_S8_UINT_Z24_UNORM;
+  args.bind = PIPE_BIND_SAMPLER_VIEW;
+  args.width = 2;
+  args.height = 2;
+  args.depth = 1;
+  args.array_size = 1;
+
+  ret = virgl_renderer_resource_create(&args, NULL, 0);
+  ck_assert_int_eq(ret, 0);
+  virgl_renderer_ctx_attach_resource(1, args.handle);
+
+  ret = virgl_renderer_transfer_write_iov(args.handle, 1, 0, 0, 0, &box, 0, &w_iov, 1);
+  ck_assert_int_eq(ret, 0);
+
+  if (epoxy_is_desktop_gl()) {
+    uint32_t host_data[4] = { 0 };
+
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL,
+                  GL_UNSIGNED_INT_24_8, host_data);
+    ck_assert_int_eq(memcmp(host_data, expected, sizeof(expected)), 0);
+  }
+
+  ret = virgl_renderer_transfer_read_iov(args.handle, 1, 0, 0, 0, &box, 0, &r_iov, 1);
+  ck_assert_int_eq(ret, 0);
+  ck_assert_int_eq(memcmp(readback, expected, sizeof(expected)), 0);
+
+  virgl_renderer_ctx_detach_resource(1, args.handle);
+  virgl_renderer_resource_unref(args.handle);
+}
+END_TEST
 
 /* pass an illegal context to transfer fn */
 START_TEST(virgl_test_transfer_read_illegal_ctx)
@@ -1072,6 +1228,13 @@ static Suite *virgl_init_suite(void)
   tc_core = tcase_create("transfer_command_bounds");
   tcase_add_test(tc_core, virgl_test_transfer_near_res_bounds_with_stride_succeeds);
 
+  suite_add_tcase(s, tc_core);
+
+  tc_core = tcase_create("z24s8_transfer");
+  tcase_add_checked_fixture(tc_core, testvirgl_init_single_ctx_nr, testvirgl_fini_single_ctx);
+  tcase_add_test(tc_core, virgl_test_transfer_z24s8_roundtrip);
+  tcase_add_test(tc_core, virgl_test_z24s8_clear_texture);
+  tcase_add_test(tc_core, virgl_test_transfer_s8z24_control);
   suite_add_tcase(s, tc_core);
 
   return s;
