@@ -97,6 +97,10 @@ struct virgl_resource {
    const struct iovec *iov;
    int iov_count;
 
+   /* True for a blob created with VIRGL_RENDERER_BLOB_MEM_HOST3D: it owns
+    * host memory only and has no guest storage to transfer from/to. */
+   bool host_only_blob;
+
    uint32_t map_info;
 
    uint64_t map_size;
