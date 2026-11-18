@@ -419,6 +419,8 @@ vkr_context_destroy_resource(struct vkr_context *ctx, uint32_t res_id)
           !vkr_cs_decoder_check_stream(&ring->decoder, res) ||
           !vkr_cs_encoder_check_stream(&ring->encoder, res)) {
          vkr_context_set_fatal(ctx);
+         /* the ring leaves the proxy's table below, so mark it now */
+         vkr_ring_set_status_bits(ring, VK_RING_STATUS_FATAL_BIT_MESA);
 
          mtx_unlock(&ctx->ring_mutex);
          vkr_ring_stop(ring);
