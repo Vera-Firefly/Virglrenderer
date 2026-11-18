@@ -71,7 +71,8 @@ static inline void
 vkr_queue_sync_retire(struct vkr_queue *queue, struct vkr_queue_sync *sync)
 {
    TRACE_FUNC();
-   queue->context->retire_fence(queue->context->ctx_id, sync->ring_idx, sync->fence_id);
+   queue->context->cbs->retire_fence(queue->context->ctx_id, sync->ring_idx,
+                                     sync->fence_id);
    vkr_device_free_queue_sync(queue->device, sync);
 }
 

@@ -21,9 +21,23 @@ typedef void (*vkr_renderer_retire_fence_callback_type)(uint32_t ctx_id,
                                                         uint32_t ring_idx,
                                                         uint64_t fence_id);
 
+/* A ring was created: its status is the 32-bit word at status_offset in the
+ * resource res_id. Returns false if the ring can't be tracked: the ring is
+ * then not started and the context is fatal.
+ */
+typedef bool (*vkr_renderer_ring_created_callback_type)(uint32_t ctx_id,
+                                                        uint64_t ring_id,
+                                                        uint32_t res_id,
+                                                        uint64_t status_offset);
+
+typedef void (*vkr_renderer_ring_destroyed_callback_type)(uint32_t ctx_id,
+                                                          uint64_t ring_id);
+
 struct vkr_renderer_callbacks {
    virgl_log_callback_type debug_logger;
    vkr_renderer_retire_fence_callback_type retire_fence;
+   vkr_renderer_ring_created_callback_type ring_created;
+   vkr_renderer_ring_destroyed_callback_type ring_destroyed;
 };
 
 size_t

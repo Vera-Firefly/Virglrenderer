@@ -197,6 +197,13 @@ vkr_dispatch_vkCreateRingMESA(struct vn_dispatch_context *dispatch,
       return;
    }
 
+   /* the render server's ring table finds a ring by its id */
+   if (lookup_ring(ctx, args->ring)) {
+      vkr_log("vkCreateRingMESA with the id of an existing ring");
+      vkr_context_set_fatal(ctx);
+      return;
+   }
+
    const struct vkr_resource *res = vkr_context_get_resource(ctx, info->resourceId);
    if (!res || !vkr_resource_is_mapped(res)) {
       vkr_context_set_fatal(ctx);
@@ -221,6 +228,16 @@ vkr_dispatch_vkCreateRingMESA(struct vn_dispatch_context *dispatch,
    mtx_lock(&ctx->ring_mutex);
    list_addtail(&ring->head, &ctx->rings);
    mtx_unlock(&ctx->ring_mutex);
+
+   if (!ctx->cbs->ring_created(ctx->ctx_id, ring->id, res->res_id, layout.status.begin)) {
+      /* the guest already submits to the ring: tell it the ring is dead */
+      vkr_ring_set_status_bits(ring, VK_RING_STATUS_FATAL_BIT_MESA);
+      mtx_lock(&ctx->ring_mutex);
+      vkr_ring_destroy(ring);
+      mtx_unlock(&ctx->ring_mutex);
+      vkr_context_set_fatal(ctx);
+      return;
+   }
 
    const VkRingMonitorInfoMESA *monitor_info =
       vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_RING_MONITOR_INFO_MESA);
@@ -282,6 +299,7 @@ vkr_dispatch_vkDestroyRingMESA(struct vn_dispatch_context *dispatch,
    }
 
    mtx_lock(&ctx->ring_mutex);
+   ctx->cbs->ring_destroyed(ctx->ctx_id, ring->id);
    vkr_ring_destroy(ring);
    mtx_unlock(&ctx->ring_mutex);
 }

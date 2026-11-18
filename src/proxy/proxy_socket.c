@@ -72,7 +72,11 @@ proxy_socket_fini(struct proxy_socket *socket)
 void
 proxy_socket_shutdown(struct proxy_socket *socket)
 {
-   shutdown(socket->fd, SHUT_RDWR);
+   /* The worker reads EOF and exits. Shutting down reads too would make the
+    * socket report a hang-up while the worker still runs, and the proxy takes
+    * a hang-up to mean the worker is gone.
+    */
+   shutdown(socket->fd, SHUT_WR);
 }
 
 bool

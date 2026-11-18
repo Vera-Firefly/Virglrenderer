@@ -5,6 +5,7 @@
 
 #include "render_context.h"
 
+#include <inttypes.h>
 #include <sys/mman.h>
 
 #include "util/u_thread.h"
@@ -21,6 +22,39 @@ render_context_update_timeline(struct render_context *ctx,
    atomic_store(&ctx->shmem_timelines[ring_idx], seqno);
    if (ctx->fence_eventfd >= 0)
       write_eventfd(ctx->fence_eventfd, 1);
+}
+
+bool
+render_context_add_ring(struct render_context *ctx,
+                        uint64_t ring_id,
+                        uint32_t res_id,
+                        uint64_t status_offset)
+{
+   for (int i = 0; i < RENDER_CONTEXT_RING_COUNT; i++) {
+      struct render_context_ring *ring = &ctx->shmem_ring_table->rings[i];
+      if (atomic_load(&ring->res_id))
+         continue;
+
+      ring->ring_id = ring_id;
+      ring->status_offset = status_offset;
+      atomic_store(&ring->res_id, res_id);
+      return true;
+   }
+
+   render_log("context %d has no room for ring %" PRIu64, ctx->ctx_id, ring_id);
+   return false;
+}
+
+void
+render_context_remove_ring(struct render_context *ctx, uint64_t ring_id)
+{
+   for (int i = 0; i < RENDER_CONTEXT_RING_COUNT; i++) {
+      struct render_context_ring *ring = &ctx->shmem_ring_table->rings[i];
+      if (atomic_load(&ring->res_id) && ring->ring_id == ring_id) {
+         atomic_store(&ring->res_id, 0);
+         return;
+      }
+   }
 }
 
 static bool
@@ -76,6 +110,7 @@ render_context_dispatch_destroy_resource(struct render_context *ctx,
                                          UNUSED int fd_count)
 {
    render_state_destroy_resource(ctx->ctx_id, req->destroy_resource.res_id);
+   atomic_store(&ctx->shmem_ring_table->destroyed_res_count, ++ctx->destroyed_res_count);
    return true;
 }
 
@@ -175,11 +210,15 @@ render_context_dispatch_init(struct render_context *ctx,
       return false;
 
    const struct render_context_op_init_request *req = &request->init;
-   const int timeline_count = req->shmem_size / sizeof(*ctx->shmem_timelines);
+   if (req->shmem_size < sizeof(*ctx->shmem_ring_table))
+      return false;
+   const int timeline_count = (req->shmem_size - sizeof(*ctx->shmem_ring_table)) /
+                              sizeof(*ctx->shmem_timelines);
    const int shmem_fd = fds[0];
    const int fence_eventfd = fd_count == 2 ? fds[1] : -1;
 
-   void *shmem_ptr = mmap(NULL, req->shmem_size, PROT_WRITE, MAP_SHARED, shmem_fd, 0);
+   void *shmem_ptr =
+      mmap(NULL, req->shmem_size, PROT_READ | PROT_WRITE, MAP_SHARED, shmem_fd, 0);
    if (shmem_ptr == MAP_FAILED)
       return false;
 
@@ -191,7 +230,8 @@ render_context_dispatch_init(struct render_context *ctx,
    ctx->shmem_fd = shmem_fd;
    ctx->shmem_size = req->shmem_size;
    ctx->shmem_ptr = shmem_ptr;
-   ctx->shmem_timelines = shmem_ptr;
+   ctx->shmem_ring_table = shmem_ptr;
+   ctx->shmem_timelines = (atomic_uint *)(ctx->shmem_ring_table + 1);
 
    for (int i = 0; i < timeline_count; i++)
       atomic_store(&ctx->shmem_timelines[i], 0);
