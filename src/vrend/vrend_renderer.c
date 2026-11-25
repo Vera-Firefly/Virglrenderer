@@ -5128,25 +5128,37 @@ static void vrend_draw_bind_vertex_legacy(struct vrend_context *ctx,
       struct vrend_vertex_buffer *vbo = &ctx->sub->vbo[vbo_index];
 
       if (vbo->base.stride == 0) {
-         void *data;
-         /* for 0 stride we are kinda screwed */
-         data = glMapBufferRange(GL_ARRAY_BUFFER, vbo->base.buffer_offset, ve->nr_chan * sizeof(GLfloat), GL_MAP_READ_BIT);
+         GLfloat value[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+         const uint64_t offset = (uint64_t)vbo->base.buffer_offset + ve->base.src_offset;
+         const uint32_t size = ve->nr_chan * sizeof(GLfloat);
+
+         /* for 0 stride we are kinda screwed: read the value once, at the
+          * element's own offset (several constant attributes can share one
+          * buffer). It is copied out because a mapped pointer can't be
+          * passed to GL commands. A range past the end of the buffer reads
+          * as GL's initial value of a generic attribute. */
+         if (offset + size <= res->base.width0) {
+            void *data = glMapBufferRange(GL_ARRAY_BUFFER, offset, size, GL_MAP_READ_BIT);
+            if (data) {
+               memcpy(value, data, size);
+               glUnmapBuffer(GL_ARRAY_BUFFER);
+            }
+         }
 
          switch (ve->nr_chan) {
          case 1:
-            glVertexAttrib1fv(loc, data);
+            glVertexAttrib1fv(loc, value);
             break;
          case 2:
-            glVertexAttrib2fv(loc, data);
+            glVertexAttrib2fv(loc, value);
             break;
          case 3:
-            glVertexAttrib3fv(loc, data);
+            glVertexAttrib3fv(loc, value);
             break;
          case 4:
-            glVertexAttrib4fv(loc, data);
+            glVertexAttrib4fv(loc, value);
             break;
          }
-         glUnmapBuffer(GL_ARRAY_BUFFER);
          disable_bitmask |= (1 << loc);
       } else {
          GLint size = !vrend_state.use_gles && (va->zyxw_bitmask & (1 << i)) ? GL_BGRA : ve->nr_chan;
