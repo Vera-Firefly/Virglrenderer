@@ -17,7 +17,7 @@ variables:
   #
   # Pick a pipeline on https://gitlab.freedesktop.org/mesa/mesa/-/pipelines/
   #
-  MESA_PIPELINE_ID: 1804968
+  MESA_PIPELINE_ID: 1820418
 
   MESA_PROJECT_PATH: mesa/mesa
   S3_JWT_FILE: /s3_jwt
@@ -59,7 +59,7 @@ include:
     # IMPORTANT: Use a recent Mesa Git revision
     # The commit ref must be in sync with the pipeline picked above
     # It can be found on the pipeline page below the commit message
-    ref: e60f97fa459decad2737ec34b75f9bb9f00476d8
+    ref: 4e4fed8f5c6c4a53d42da4b853a93539303258c4
     file:
       - '/.gitlab-ci/image-tags.yml'
 

@@ -514,7 +514,6 @@ spec@glsl-1.50@execution@variable-indexing@vs-output-array-vec4-index-wr-before-
 # uprev Mesa in Virglrenderer
 spec@!opengl 1.0@gl-1.0-front-back-interleave,Crash
 spec@!opengl 1.0@gl-1.0-read-front-after-swap,Crash
-spec@!opengl 1.5@gl-1.5-gen-buffers-unique,Crash
 spec@arb_shader_group_vote@cs-all,Crash
 spec@arb_shader_group_vote@cs-any,Crash
 spec@arb_shader_group_vote@cs-eq,Crash

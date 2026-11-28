@@ -644,7 +644,6 @@ spec@ext_image_dma_buf_import@ext_image_dma_buf_import-sample_xrgb2101010,Fail
 spec@ext_transform_feedback@primgen-clear scissor-clear,Fail
 spec@ext_transform_feedback@primgen-clear scissor-clear@scissored clear during primgen query,Fail
 spec@!opengl 1.0@gl-1.0-read-front-after-swap,Crash
-spec@!opengl 1.5@gl-1.5-gen-buffers-unique,Crash
 spec@arb_sync@wait-completes client-wait-flushed,Fail
 spec@arb_sync@wait-completes client-wait-short,Fail
 spec@arb_sync@wait-completes finish,Fail

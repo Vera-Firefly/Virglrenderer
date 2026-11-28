@@ -97,3 +97,4 @@ spec@arb_occlusion_query@occlusion_query_conform
 spec@arb_occlusion_query@occlusion_query_conform@GetObjivAval_multi1
 spec@ext_image_dma_buf_import@ext_image_dma_buf_import-refcount-multithread
 
+spec@arb_sync@flush-readback
