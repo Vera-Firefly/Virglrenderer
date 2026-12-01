@@ -861,11 +861,34 @@ static const struct proxy_renderer_cbs proxy_cbs = {
    proxy_renderer_cb_get_server_fd,
 };
 
+static void *get_cursor_data_venus(uint32_t resource_id, uint32_t *width, uint32_t *height)
+{
+   void *data = NULL;
+   void *map = NULL;
+   uint64_t map_size;
+   int ret;
+   ret = virgl_renderer_resource_map(resource_id, &map, &map_size);
+   if (ret != 0 || !map) {
+      return NULL;
+   }
+   if (map_size < 64 * 64 * 4 || (data = calloc(1, 64 * 64 * 4)) == NULL) {
+      virgl_renderer_resource_unmap(resource_id);
+      return NULL;
+   }
+   memcpy(data, map, 64 * 64 * 4);
+   *width = 64;
+   *height = 64;
+   virgl_renderer_resource_unmap(resource_id);
+   return data;
+}
+
 void *virgl_renderer_get_cursor_data(uint32_t resource_id, uint32_t *width, uint32_t *height)
 {
    struct virgl_resource *res = virgl_resource_lookup(resource_id);
-   if (!res || !res->pipe_resource)
+   if (!res)
       return NULL;
+   if (!res->pipe_resource)
+      return get_cursor_data_venus(resource_id, width, height);
 
 #ifdef ENABLE_VREND
    vrend_renderer_force_ctx_0();
