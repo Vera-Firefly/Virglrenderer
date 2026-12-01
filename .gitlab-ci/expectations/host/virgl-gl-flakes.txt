@@ -6,6 +6,7 @@ KHR-GL30.shaders30.glsl_constructors.bvec4_from_bool_mat4x3_vs
 KHR-GL30.shaders30.glsl_constructors.bvec4_from_mat4x2_vs
 KHR-GL30.shaders30.glsl_constructors.bvec4_from_mat4x3_vs
 KHR-GL31.transform_feedback.capture_special_interleaved_test
+KHR-GL43.shader_storage_buffer_object.basic-matrixOperations-case5-vs
 
 shaders@glsl-uniform-interstage-limits@subdivide 5
 shaders@glsl-uniform-interstage-limits@subdivide 5- statechanges
@@ -85,4 +86,5 @@ spec@!opengl 3.0@gl30basic
 spec@arb_occlusion_query@occlusion_query_conform
 spec@arb_occlusion_query@occlusion_query_conform@GetObjivAval_multi1
 spec@egl 1.4@egl-arb-sync-shared-context threaded
+spec@egl 1.4@egl-arb-sync-shared-context egl-fence
 

@@ -526,7 +526,6 @@ spec@arb_sync@old-sync pending-sync,Fail
 spec@egl 1.4@egl-arb-sync-shared-context churn,Crash
 spec@egl 1.4@egl-arb-sync-shared-context churn-many,Crash
 spec@egl 1.4@egl-arb-sync-shared-context contend,Crash
-spec@egl 1.4@egl-arb-sync-shared-context egl-fence,Crash
 spec@ext_transform_feedback@primgen-clear scissor-clear,Fail
 spec@ext_transform_feedback@primgen-clear scissor-clear@scissored clear during primgen query,Fail
 
