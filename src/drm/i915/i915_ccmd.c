@@ -500,13 +500,16 @@ i915_ccmd_gem_execbuffer2(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
       return -EINVAL;
    }
 
+   size_t ring_id_size = hdr->cmd == I915_CCMD_GEM_EXECBUFFER2_V3 ? sizeof(uint32_t) : 0;
+
    size_t buffers_size = size_mul(sizeof(struct drm_i915_gem_exec_object2),
                                   req->buffer_count);
 
    size_t relocs_size = size_mul(sizeof(struct drm_i915_gem_relocation_entry),
                                  req->relocs_count);
 
-   size_t req_len = size_add(sizeof(*req), buffers_size);
+   size_t req_len = size_add(sizeof(*req), ring_id_size);
+          req_len = size_add(req_len, buffers_size);
           req_len = size_add(req_len, relocs_size);
 
    if (hdr->len != req_len) {
@@ -514,7 +517,7 @@ i915_ccmd_gem_execbuffer2(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
       return -EINVAL;
    }
 
-   size_t payload_len = buffers_size + relocs_size;
+   size_t payload_len = buffers_size + relocs_size + ring_id_size;
    void *payload = malloc(payload_len);
    if (!payload) {
       drm_err("invalid payload_len %zu", payload_len);
@@ -568,28 +571,38 @@ i915_ccmd_gem_execbuffer2(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
    exec.batch_len = req->batch_len;
    exec.flags = req->flags;
 
-   if (!req->context_id || req->context_id > 8) {
-      drm_err("invalid context_id");
+   if (!req->context_id ||
+       (hdr->cmd == I915_CCMD_GEM_EXECBUFFER2_V2 && req->context_id > 8)) {
+      drm_err("invalid context_id %u", (uint32_t)req->context_id);
+      rsp->ret = EINVAL;
       free(payload);
-      return -EINVAL;
+      return 0;
    }
 
-   int ring_idx = 1 + (exec.flags & I915_EXEC_RING_MASK);
+   int ring_idx;
 
-   /*
-    * Android build of ANV driver uses 2 sub-contexts on same render ring
-    * for graphics and compute queues. In all other cases i915 driver has one
-    * sub-context per DRM context. First protocol version reserved 64 rings
-    * (fence contexts) per DRM context, i915 driver doesn't need that many rings.
-    * Split reserved 64 rings by 8 HW engines per sub-context, this makes each
-    * sub-context have own fence contexts needed for correct multi-queue syncing.
-    */
-   if (hdr->cmd == I915_CCMD_GEM_EXECBUFFER2_V2)
-      ring_idx += (req->context_id - 1) * 8;
+   if (hdr->cmd == I915_CCMD_GEM_EXECBUFFER2_V3) {
+      ring_idx = *(uint32_t *)((char*)payload + buffers_size + relocs_size);
+   } else {
+      ring_idx = 1 + (exec.flags & I915_EXEC_RING_MASK);
 
-   if (ring_idx >= (int)ARRAY_SIZE(ictx->timelines)) {
+      /*
+       * Android build of ANV driver uses 2 sub-contexts on same render ring
+       * for graphics and compute queues. In all other cases i915 driver has one
+       * sub-context per DRM context. First protocol version reserved 64 rings
+       * (fence contexts) per DRM context, i915 driver doesn't need that many rings.
+       * Split reserved 64 rings by 8 HW engines per sub-context, this makes each
+       * sub-context have own fence contexts needed for correct multi-queue syncing.
+       */
+      if (hdr->cmd == I915_CCMD_GEM_EXECBUFFER2_V2)
+         ring_idx += (req->context_id - 1) * 8;
+   }
+
+   if (ring_idx <= 0 || ring_idx >= (int)ARRAY_SIZE(ictx->timelines)) {
+      drm_err("invalid ring_idx %d", ring_idx);
+      rsp->ret = EINVAL;
       free(payload);
-      return -EINVAL;
+      return 0;
    }
 
    if (!ictx->timelines[ring_idx]) {
@@ -729,6 +742,7 @@ const struct drm_ccmd i915_ccmd_dispatch[] = {
    HANDLER(GEM_SET_MMAP_MODE, gem_set_mmap_mode),
    HANDLER(GEM_BUSY, gem_busy),
    HANDLER(GEM_EXECBUFFER2_V2, gem_execbuffer2),
+   HANDLER(GEM_EXECBUFFER2_V3, gem_execbuffer2),
 };
 
 const unsigned int i915_ccmd_dispatch_size = ARRAY_SIZE(i915_ccmd_dispatch);
