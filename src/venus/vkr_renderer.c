@@ -179,6 +179,7 @@ vkr_renderer_create_resource(uint32_t ctx_id,
                              uint32_t blob_flags,
                              enum virgl_resource_fd_type *out_fd_type,
                              int *out_res_fd,
+                             struct AHardwareBuffer **out_ahb,
                              uint32_t *out_map_info,
                              struct virgl_resource_vulkan_info *out_vulkan_info)
 {
@@ -191,16 +192,23 @@ vkr_renderer_create_resource(uint32_t ctx_id,
    if (!ctx)
       return false;
 
-   struct virgl_context_blob blob;
+   struct virgl_context_blob blob = { 0 };
    if (!vkr_context_create_resource(ctx, res_id, blob_id, blob_size, blob_flags, &blob))
       return false;
 
-   assert(blob.type == VIRGL_RESOURCE_FD_SHM || blob.type == VIRGL_RESOURCE_FD_DMABUF ||
-          blob.type == VIRGL_RESOURCE_FD_OPAQUE);
-
    *out_fd_type = blob.type;
-   *out_res_fd = blob.u.fd;
    *out_map_info = blob.map_info;
+   if (blob.ahb) {
+      assert(blob.type == VIRGL_RESOURCE_FD_INVALID);
+      *out_res_fd = -1;
+      *out_ahb = blob.ahb;
+   } else {
+      assert(blob.type == VIRGL_RESOURCE_FD_SHM ||
+             blob.type == VIRGL_RESOURCE_FD_DMABUF ||
+             blob.type == VIRGL_RESOURCE_FD_OPAQUE);
+      *out_res_fd = blob.u.fd;
+      *out_ahb = NULL;
+   }
 
    if (blob.type == VIRGL_RESOURCE_FD_OPAQUE) {
       assert(out_vulkan_info);
@@ -215,14 +223,19 @@ vkr_renderer_import_resource(uint32_t ctx_id,
                              uint32_t res_id,
                              enum virgl_resource_fd_type fd_type,
                              int fd,
+                             struct AHardwareBuffer *ahb,
                              uint64_t size)
 {
    TRACE_FUNC();
 
    assert(res_id);
+   assert(size);
+
+   if (ahb)
+      return false;
+
    assert(fd_type == VIRGL_RESOURCE_FD_DMABUF || fd_type == VIRGL_RESOURCE_FD_SHM);
    assert(fd >= 0);
-   assert(size);
 
    struct vkr_context *ctx = vkr_renderer_lookup_context(ctx_id);
    if (!ctx)

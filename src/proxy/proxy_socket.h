@@ -24,6 +24,9 @@ proxy_socket_init(struct proxy_socket *socket, int fd);
 void
 proxy_socket_fini(struct proxy_socket *socket);
 
+void
+proxy_socket_shutdown(struct proxy_socket *socket);
+
 bool
 proxy_socket_is_connected(const struct proxy_socket *socket);
 

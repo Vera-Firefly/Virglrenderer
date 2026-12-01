@@ -225,12 +225,13 @@ render_state_create_resource(uint32_t ctx_id,
                              uint32_t blob_flags,
                              enum virgl_resource_fd_type *out_fd_type,
                              int *out_res_fd,
+                             struct AHardwareBuffer **out_ahb,
                              uint32_t *out_map_info,
                              struct virgl_resource_vulkan_info *out_vulkan_info)
 {
    SCOPE_LOCK_RENDERER();
    return vkr_renderer_create_resource(ctx_id, res_id, blob_id, blob_size, blob_flags,
-                                       out_fd_type, out_res_fd, out_map_info,
+                                       out_fd_type, out_res_fd, out_ahb, out_map_info,
                                        out_vulkan_info);
 }
 
@@ -239,10 +240,11 @@ render_state_import_resource(uint32_t ctx_id,
                              uint32_t res_id,
                              enum virgl_resource_fd_type fd_type,
                              int fd,
+                             struct AHardwareBuffer *ahb,
                              uint64_t size)
 {
    SCOPE_LOCK_RENDERER();
-   return vkr_renderer_import_resource(ctx_id, res_id, fd_type, fd, size);
+   return vkr_renderer_import_resource(ctx_id, res_id, fd_type, fd, ahb, size);
 }
 
 void

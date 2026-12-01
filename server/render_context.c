@@ -85,16 +85,41 @@ render_context_dispatch_import_resource(struct render_context *ctx,
                                         const int *fds,
                                         int fd_count)
 {
+   const struct render_context_op_import_resource_request *req =
+      &request->import_resource;
+   if (req->has_ahb) {
+#ifdef __ANDROID__
+      if (req->fd_type != VIRGL_RESOURCE_FD_INVALID || fd_count != 0) {
+         render_log("invalid AHB import request (fd_type %d, fd_count %d)", req->fd_type,
+                    fd_count);
+         return false;
+      }
+
+      struct AHardwareBuffer *ahb = NULL;
+      if (AHardwareBuffer_recvHandleFromUnixSocket(ctx->socket.fd, &ahb)) {
+         render_log("failed to receive AHB for res %u", req->res_id);
+         return false;
+      }
+
+      if (!render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, -1, ahb,
+                                        req->size)) {
+         AHardwareBuffer_release(ahb);
+         return false;
+      }
+      return true;
+#else
+      return false;
+#endif
+   }
+
    if (fd_count != 1) {
       render_log("failed to attach resource with fd_count %d", fd_count);
       return false;
    }
 
    /* classic 3d resource with valid size reuses the blob import path here */
-   const struct render_context_op_import_resource_request *req =
-      &request->import_resource;
    return render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, fds[0],
-                                       req->size);
+                                       NULL, req->size);
 }
 
 static bool
@@ -108,13 +133,31 @@ render_context_dispatch_create_resource(struct render_context *ctx,
    struct render_context_op_create_resource_reply reply = {
       .fd_type = VIRGL_RESOURCE_FD_INVALID,
    };
-   int res_fd;
-   bool ok = render_state_create_resource(ctx->ctx_id, req->res_id, req->blob_id,
-                                          req->blob_size, req->blob_flags, &reply.fd_type,
-                                          &res_fd, &reply.map_info, &reply.vulkan_info);
+   int res_fd = -1;
+   struct AHardwareBuffer *ahb = NULL;
+   bool ok = render_state_create_resource(
+      ctx->ctx_id, req->res_id, req->blob_id, req->blob_size, req->blob_flags,
+      &reply.fd_type, &res_fd, &ahb, &reply.map_info, &reply.vulkan_info);
    if (!ok)
       return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
 
+   if (ahb) {
+#ifdef __ANDROID__
+      assert(reply.fd_type == VIRGL_RESOURCE_FD_INVALID && res_fd < 0);
+      reply.has_ahb = true;
+      ok = render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
+      if (ok && AHardwareBuffer_sendHandleToUnixSocket(ahb, ctx->socket.fd)) {
+         render_log("failed to send AHB for res %u", req->res_id);
+         ok = false;
+      }
+      AHardwareBuffer_release(ahb);
+      return ok;
+#else
+      return false;
+#endif
+   }
+
+   assert(reply.fd_type != VIRGL_RESOURCE_FD_INVALID && res_fd >= 0);
    ok =
       render_socket_send_reply_with_fds(&ctx->socket, &reply, sizeof(reply), &res_fd, 1);
    close(res_fd);

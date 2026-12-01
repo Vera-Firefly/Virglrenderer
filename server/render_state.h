@@ -40,6 +40,7 @@ render_state_create_resource(uint32_t ctx_id,
                              uint32_t blob_flags,
                              enum virgl_resource_fd_type *out_fd_type,
                              int *out_res_fd,
+                             struct AHardwareBuffer **out_ahb,
                              uint32_t *out_map_info,
                              struct virgl_resource_vulkan_info *out_vulkan_info);
 
@@ -48,6 +49,7 @@ render_state_import_resource(uint32_t ctx_id,
                              uint32_t res_id,
                              enum virgl_resource_fd_type fd_type,
                              int fd,
+                             struct AHardwareBuffer *ahb,
                              uint64_t size);
 
 void

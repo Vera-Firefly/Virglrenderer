@@ -290,6 +290,7 @@ proxy_context_submit_cmd(struct virgl_context *base, const void *buffer, size_t 
    if (size > inlined) {
       if (!proxy_socket_send_request(&ctx->socket, (const char *)buffer + inlined,
                                      size - inlined)) {
+         proxy_socket_shutdown(&ctx->socket);
          proxy_log("failed to submit large cmd buffer");
          return -1;
       }
@@ -337,6 +338,17 @@ add_required_seals_to_fd(int fd)
 #endif
 }
 
+static void
+proxy_context_destroy_resource(struct proxy_context *ctx, uint32_t res_id)
+{
+   const struct render_context_op_destroy_resource_request req = {
+      .header.op = RENDER_CONTEXT_OP_DESTROY_RESOURCE,
+      .res_id = res_id,
+   };
+   if (!proxy_socket_send_request(&ctx->socket, &req, sizeof(req)))
+      proxy_log("failed to destroy res %d", res_id);
+}
+
 static int
 proxy_context_get_blob(struct virgl_context *base,
                        uint32_t res_id,
@@ -372,6 +384,33 @@ proxy_context_get_blob(struct virgl_context *base,
       return -1;
    }
 
+   if (reply.has_ahb) {
+#ifdef __ANDROID__
+      if (reply.fd_type != VIRGL_RESOURCE_FD_INVALID || reply_fd_count) {
+         proxy_log("invalid AHB reply for blob %" PRIu64, blob_id);
+         if (reply_fd_count)
+            close(reply_fd);
+         proxy_socket_shutdown(&ctx->socket);
+         return -1;
+      }
+      if (AHardwareBuffer_recvHandleFromUnixSocket(ctx->socket.fd, &blob->ahb)) {
+         proxy_log("failed to receive AHB for blob %" PRIu64, blob_id);
+         proxy_socket_shutdown(&ctx->socket);
+         return -1;
+      }
+
+      blob->type = VIRGL_RESOURCE_FD_INVALID;
+      proxy_context_resource_add(ctx, res_id);
+      return 0;
+#else
+      proxy_log("unexpected AHB reply for blob %" PRIu64, blob_id);
+      if (reply_fd_count)
+         close(reply_fd);
+      proxy_socket_shutdown(&ctx->socket);
+      return -1;
+#endif
+   }
+
    if (!reply_fd_count) {
       proxy_log("invalid reply for blob %" PRIu64, blob_id);
       return -1;
@@ -398,6 +437,7 @@ proxy_context_get_blob(struct virgl_context *base,
    if (!reply_fd_valid) {
       proxy_log("invalid fd type %d for blob %" PRIu64, reply.fd_type, blob_id);
       close(reply_fd);
+      proxy_context_destroy_resource(ctx, res_id);
       return -1;
    }
 
@@ -435,13 +475,7 @@ proxy_context_detach_resource(struct virgl_context *base, struct virgl_resource 
    if (!proxy_context_resource_find(ctx, res_id))
       return;
 
-   const struct render_context_op_destroy_resource_request req = {
-      .header.op = RENDER_CONTEXT_OP_DESTROY_RESOURCE,
-      .res_id = res_id,
-   };
-   if (!proxy_socket_send_request(&ctx->socket, &req, sizeof(req)))
-      proxy_log("failed to detach res %d", res_id);
-
+   proxy_context_destroy_resource(ctx, res_id);
    proxy_context_resource_remove(ctx, res_id);
 }
 
@@ -454,6 +488,31 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource 
    /* avoid importing resources created from RENDER_CONTEXT_OP_CREATE_RESOURCE */
    if (proxy_context_resource_find(ctx, res_id))
       return;
+
+   if (res->ahb) {
+#ifdef __ANDROID__
+      assert(res->fd_type == VIRGL_RESOURCE_FD_INVALID);
+      const struct render_context_op_import_resource_request req = {
+         .header.op = RENDER_CONTEXT_OP_IMPORT_RESOURCE,
+         .res_id = res_id,
+         .fd_type = VIRGL_RESOURCE_FD_INVALID,
+         .size = res->map_size,
+         .has_ahb = true,
+      };
+      if (!proxy_socket_send_request(&ctx->socket, &req, sizeof(req))) {
+         proxy_log("failed to attach AHB res %d", res_id);
+         return;
+      }
+      if (AHardwareBuffer_sendHandleToUnixSocket(res->ahb, ctx->socket.fd)) {
+         proxy_socket_shutdown(&ctx->socket);
+         proxy_log("failed to send AHB for res %d", res_id);
+         return;
+      }
+
+      proxy_context_resource_add(ctx, res_id);
+#endif
+      return;
+   }
 
    /* The current render protocol only supports importing dma-buf, shm or pipe resource
     * that can be exported to dma-buf. A protocol change is needed when there exists use
@@ -497,13 +556,13 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource 
       .fd_type = res_fd_type,
       .size = res_size,
    };
-   if (!proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), &res_fd, 1))
+   if (proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), &res_fd, 1))
+      proxy_context_resource_add(ctx, res_id);
+   else
       proxy_log("failed to attach res %d", res_id);
 
    if (res_fd >= 0 && close_res_fd)
       close(res_fd);
-
-   proxy_context_resource_add(ctx, res_id);
 }
 
 static void

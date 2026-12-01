@@ -69,6 +69,12 @@ proxy_socket_fini(struct proxy_socket *socket)
    close(socket->fd);
 }
 
+void
+proxy_socket_shutdown(struct proxy_socket *socket)
+{
+   shutdown(socket->fd, SHUT_RDWR);
+}
+
 bool
 proxy_socket_is_connected(const struct proxy_socket *socket)
 {
@@ -256,7 +262,8 @@ proxy_socket_receive_reply_internal(struct proxy_socket *socket,
       const int *received_fds = get_received_fds(&msg, &received_fd_count);
       assert(received_fd_count <= max_fd_count);
 
-      memcpy(fds, received_fds, sizeof(*fds) * received_fd_count);
+      if (received_fd_count)
+         memcpy(fds, received_fds, sizeof(*fds) * received_fd_count);
       *out_fd_count = received_fd_count;
    } else if (out_fd_count) {
       *out_fd_count = 0;
