@@ -121,7 +121,7 @@ vkr_renderer_create_context(uint32_t ctx_id,
    if (ctx)
       return false;
 
-   ctx = vkr_context_create(ctx_id, vkr_state.cbs->retire_fence, nlen, name);
+   ctx = vkr_context_create(ctx_id, vkr_state.cbs, nlen, name);
    if (!ctx)
       return false;
 

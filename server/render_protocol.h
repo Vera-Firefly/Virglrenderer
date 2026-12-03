@@ -6,6 +6,7 @@
 #ifndef RENDER_PROTOCOL_H
 #define RENDER_PROTOCOL_H
 
+#include <stdatomic.h>
 #include <stdint.h>
 
 #include "virgl_resource.h"
@@ -127,6 +128,30 @@ struct render_context_op_init_request {
    uint32_t flags; /* VIRGL_RENDERER_CONTEXT_FLAG_*/
    size_t shmem_size;
    /* followed by 1 shmem fd and optionally 1 eventfd */
+};
+
+/* A slot of the ring table: where a ring keeps its status. A slot whose
+ * res_id is 0 is free; the worker stores res_id last.
+ */
+struct render_context_ring {
+   uint64_t ring_id;
+   uint64_t status_offset;
+   atomic_uint res_id;
+};
+
+/* a context has at most this many rings */
+#define RENDER_CONTEXT_RING_COUNT 256
+
+/* The shmem starts with this table, where the worker records its rings; the
+ * rest holds the timelines' seqnos. When the worker dies, the proxy marks
+ * the rings fatal from here.
+ */
+struct render_context_ring_table {
+   /* The RENDER_CONTEXT_OP_DESTROY_RESOURCE requests the worker has handled.
+    * By the time a request counts here, no slot names its resource.
+    */
+   atomic_uint destroyed_res_count;
+   struct render_context_ring rings[RENDER_CONTEXT_RING_COUNT];
 };
 
 /* Export a blob resource from the context

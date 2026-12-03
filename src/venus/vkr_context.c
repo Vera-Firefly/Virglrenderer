@@ -143,7 +143,7 @@ vkr_context_submit_fence(struct vkr_context *ctx,
 {
    /* retire fence on cpu timeline directly */
    if (ring_idx == 0) {
-      ctx->retire_fence(ctx->ctx_id, ring_idx, fence_id);
+      ctx->cbs->retire_fence(ctx->ctx_id, ring_idx, fence_id);
       return true;
    }
 
@@ -419,11 +419,14 @@ vkr_context_destroy_resource(struct vkr_context *ctx, uint32_t res_id)
           !vkr_cs_decoder_check_stream(&ring->decoder, res) ||
           !vkr_cs_encoder_check_stream(&ring->encoder, res)) {
          vkr_context_set_fatal(ctx);
+         /* the ring leaves the proxy's table below, so mark it now */
+         vkr_ring_set_status_bits(ring, VK_RING_STATUS_FATAL_BIT_MESA);
 
          mtx_unlock(&ctx->ring_mutex);
          vkr_ring_stop(ring);
          mtx_lock(&ctx->ring_mutex);
 
+         ctx->cbs->ring_destroyed(ctx->ctx_id, ring->id);
          vkr_ring_destroy(ring);
       }
    }
@@ -632,6 +635,9 @@ vkr_context_destroy(struct vkr_context *ctx)
    /* TODO Move the entire teardown process to a separate thread so that the main thread
     * cannot get blocked by the vkDeviceWaitIdle upon device destruction.
     */
+   /* the rings stay in the render server's table: a worker that exits on an
+    * error closes its socket only after this, and the proxy marks them fatal
+    */
    list_for_each_entry_safe (struct vkr_ring, ring, &ctx->rings, head) {
       vkr_ring_stop(ring);
       vkr_ring_destroy(ring);
@@ -686,7 +692,7 @@ vkr_context_free_object(struct hash_entry *entry)
 
 struct vkr_context *
 vkr_context_create(uint32_t ctx_id,
-                   vkr_renderer_retire_fence_callback_type cb,
+                   const struct vkr_renderer_callbacks *cbs,
                    size_t debug_len,
                    const char *debug_name)
 {
@@ -701,7 +707,7 @@ vkr_context_create(uint32_t ctx_id,
    }
 
    ctx->ctx_id = ctx_id;
-   ctx->retire_fence = cb;
+   ctx->cbs = cbs;
    ctx->debug_name = malloc(debug_len + 1);
    if (!ctx->debug_name)
       goto err_debug_name;

@@ -14,6 +14,8 @@
 #include "server/render_protocol.h"
 #include "util/anon_file.h"
 #include "util/bitscan.h"
+#include "util/os_file.h"
+#include "vn_protocol_renderer_defines.h"
 
 #include "proxy_client.h"
 
@@ -24,11 +26,43 @@ struct proxy_fence {
    struct list_head head;
 };
 
+struct proxy_detached_resource {
+   uint32_t res_id;
+   /* the fd the resource table kept, or -1 */
+   int fd;
+   /* the destroy_res_count of its destroy request */
+   uint32_t destroy_res_count;
+   struct list_head head;
+};
+
 static inline void
-proxy_context_resource_add(struct proxy_context *ctx, uint32_t res_id)
+proxy_context_resource_lock(struct proxy_context *ctx)
 {
+   if (proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
+      mtx_lock(&ctx->resource_mutex);
+}
+
+static inline void
+proxy_context_resource_unlock(struct proxy_context *ctx)
+{
+   if (proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
+      mtx_unlock(&ctx->resource_mutex);
+}
+
+/* shm_fd: a Venus shmem's fd, which the table dups, or -1 */
+static inline void
+proxy_context_resource_add(struct proxy_context *ctx, uint32_t res_id, int shm_fd)
+{
+   const int fd = shm_fd >= 0 ? os_dupfd_cloexec(shm_fd) : -1;
+   if (shm_fd >= 0 && fd < 0)
+      proxy_log("failed to dup the fd of res %d: its rings can't be marked fatal",
+                res_id);
+
+   proxy_context_resource_lock(ctx);
    assert(!_mesa_hash_table_search(ctx->resource_table, (void *)(uintptr_t)res_id));
-   _mesa_hash_table_insert(ctx->resource_table, (void *)(uintptr_t)res_id, NULL);
+   _mesa_hash_table_insert(ctx->resource_table, (void *)(uintptr_t)res_id,
+                           (void *)(intptr_t)(fd + 1));
+   proxy_context_resource_unlock(ctx);
 }
 
 static inline bool
@@ -38,9 +72,71 @@ proxy_context_resource_find(struct proxy_context *ctx, uint32_t res_id)
 }
 
 static inline void
+proxy_context_resource_close_fd(struct hash_entry *entry)
+{
+   const int fd = (intptr_t)entry->data - 1;
+   if (fd >= 0)
+      close(fd);
+}
+
+/* whether the worker has handled the destroy_res_count-th destroy request */
+static inline bool
+proxy_context_destroy_handled(const struct proxy_context *ctx, uint32_t destroy_res_count)
+{
+   const uint32_t destroyed = atomic_load(&ctx->ring_table->destroyed_res_count);
+   return (int32_t)(destroyed - destroy_res_count) >= 0;
+}
+
+static inline void
+proxy_context_resource_free_detached(struct proxy_detached_resource *res)
+{
+   if (res->fd >= 0)
+      close(res->fd);
+   list_del(&res->head);
+   free(res);
+}
+
+/* Frees the detached resources whose destroy requests the worker has
+ * handled: its ring table no longer names them. The caller holds the
+ * resource lock.
+ */
+static inline void
+proxy_context_resource_free_destroyed(struct proxy_context *ctx)
+{
+   list_for_each_entry_safe (struct proxy_detached_resource, res,
+                             &ctx->detached_resources, head) {
+      if (!proxy_context_destroy_handled(ctx, res->destroy_res_count))
+         break;
+      proxy_context_resource_free_detached(res);
+   }
+}
+
+/* the caller has sent the resource's destroy request */
+static inline void
 proxy_context_resource_remove(struct proxy_context *ctx, uint32_t res_id)
 {
-   _mesa_hash_table_remove_key(ctx->resource_table, (void *)(uintptr_t)res_id);
+   proxy_context_resource_lock(ctx);
+
+   proxy_context_resource_free_destroyed(ctx);
+
+   struct hash_entry *entry =
+      _mesa_hash_table_search(ctx->resource_table, (void *)(uintptr_t)res_id);
+   if (entry) {
+      const int fd = (intptr_t)entry->data - 1;
+      _mesa_hash_table_remove(ctx->resource_table, entry);
+
+      struct proxy_detached_resource *res = malloc(sizeof(*res));
+      if (res) {
+         res->res_id = res_id;
+         res->fd = fd;
+         res->destroy_res_count = ctx->destroy_res_count;
+         list_addtail(&res->head, &ctx->detached_resources);
+      } else if (fd >= 0) {
+         close(fd);
+      }
+   }
+
+   proxy_context_resource_unlock(ctx);
 }
 
 static inline bool
@@ -53,7 +149,78 @@ proxy_context_resource_table_init(struct proxy_context *ctx)
 static inline void
 proxy_context_resource_table_fini(struct proxy_context *ctx)
 {
-   _mesa_hash_table_destroy(ctx->resource_table, NULL);
+   _mesa_hash_table_destroy(ctx->resource_table, proxy_context_resource_close_fd);
+   list_for_each_entry_safe (struct proxy_detached_resource, res,
+                             &ctx->detached_resources, head)
+      proxy_context_resource_free_detached(res);
+}
+
+/* The fd of the resource res_id in the worker's ring table, or -1. Until the
+ * worker handles the destroy request of a detached resource, it can't have
+ * seen a later resource with the same id: the oldest such detached resource
+ * is the one.
+ */
+static int
+proxy_context_ring_resource_fd(const struct proxy_context *ctx, uint32_t res_id)
+{
+   list_for_each_entry (struct proxy_detached_resource, res, &ctx->detached_resources,
+                        head) {
+      if (res->res_id == res_id &&
+          !proxy_context_destroy_handled(ctx, res->destroy_res_count))
+         return res->fd;
+   }
+
+   const struct hash_entry *entry =
+      _mesa_hash_table_search(ctx->resource_table, (void *)(uintptr_t)res_id);
+   return entry ? (intptr_t)entry->data - 1 : -1;
+}
+
+/* The worker is gone, killed or crashed, and its fences are about to retire
+ * as if they had signalled: mark the rings it recorded in shmem fatal first,
+ * so the guest doesn't trust what follows.
+ */
+static void
+proxy_context_mark_rings_fatal(struct proxy_context *ctx)
+{
+   if (ctx->rings_marked_fatal)
+      return;
+   ctx->rings_marked_fatal = true;
+
+   const uint64_t page_mask = (uint64_t)getpagesize() - 1;
+   proxy_context_resource_lock(ctx);
+   for (int i = 0; i < RENDER_CONTEXT_RING_COUNT; i++) {
+      const struct render_context_ring *ring = &ctx->ring_table->rings[i];
+      const uint32_t res_id = atomic_load(&ring->res_id);
+      if (!res_id)
+         continue;
+
+      const int fd = proxy_context_ring_resource_fd(ctx, res_id);
+      if (fd < 0)
+         continue;
+
+      /* the worker wrote the offset: a write past the shm's end would raise
+       * SIGBUS here
+       */
+      const uint64_t offset = ring->status_offset;
+      struct stat st;
+      if (fstat(fd, &st) || offset > (uint64_t)st.st_size ||
+          (uint64_t)st.st_size - offset < sizeof(uint32_t) || offset % sizeof(uint32_t)) {
+         proxy_log("ring %" PRIu64 " has an invalid status offset", ring->ring_id);
+         continue;
+      }
+
+      const size_t size = (offset & page_mask) + sizeof(uint32_t);
+      char *ptr =
+         mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset & ~page_mask);
+      if (ptr == MAP_FAILED) {
+         proxy_log("failed to map ring %" PRIu64 " to mark it fatal", ring->ring_id);
+         continue;
+      }
+      atomic_fetch_or((atomic_uint *)(ptr + (offset & page_mask)),
+                      VK_RING_STATUS_FATAL_BIT_MESA);
+      munmap(ptr, size);
+   }
+   proxy_context_resource_unlock(ctx);
 }
 
 static bool
@@ -119,6 +286,7 @@ proxy_context_retire_timeline_fences_locked(struct proxy_context *ctx,
          return false;
 
       /* socket has been disconnected */
+      proxy_context_mark_rings_fatal(ctx);
       force_retire_all = true;
    }
 
@@ -274,6 +442,15 @@ proxy_context_submit_cmd(struct virgl_context *base, const void *buffer, size_t 
    if (!size)
       return 0;
 
+   /* Detached resources' fds wait for the worker; without this they would
+    * also wait for the next detach. Only this thread adds to the list.
+    */
+   if (!list_is_empty(&ctx->detached_resources)) {
+      proxy_context_resource_lock(ctx);
+      proxy_context_resource_free_destroyed(ctx);
+      proxy_context_resource_unlock(ctx);
+   }
+
    struct render_context_op_submit_cmd_request req = {
       .header.op = RENDER_CONTEXT_OP_SUBMIT_CMD,
       .size = size,
@@ -345,6 +522,8 @@ proxy_context_destroy_resource(struct proxy_context *ctx, uint32_t res_id)
       .header.op = RENDER_CONTEXT_OP_DESTROY_RESOURCE,
       .res_id = res_id,
    };
+   /* counted either way: a request the worker never got stays unhandled */
+   ctx->destroy_res_count++;
    if (!proxy_socket_send_request(&ctx->socket, &req, sizeof(req)))
       proxy_log("failed to destroy res %d", res_id);
 }
@@ -400,7 +579,7 @@ proxy_context_get_blob(struct virgl_context *base,
       }
 
       blob->type = VIRGL_RESOURCE_FD_INVALID;
-      proxy_context_resource_add(ctx, res_id);
+      proxy_context_resource_add(ctx, res_id, -1);
       return 0;
 #else
       proxy_log("unexpected AHB reply for blob %" PRIu64, blob_id);
@@ -448,7 +627,9 @@ proxy_context_get_blob(struct virgl_context *base,
    if (reply.fd_type == VIRGL_RESOURCE_FD_OPAQUE)
       blob->vulkan_info = reply.vulkan_info;
 
-   proxy_context_resource_add(ctx, res_id);
+   /* not every shm resource: each host-visible allocation can be one */
+   proxy_context_resource_add(
+      ctx, res_id, !blob_id && reply.fd_type == VIRGL_RESOURCE_FD_SHM ? reply_fd : -1);
 
    return 0;
 }
@@ -509,7 +690,7 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource 
          return;
       }
 
-      proxy_context_resource_add(ctx, res_id);
+      proxy_context_resource_add(ctx, res_id, -1);
 #endif
       return;
    }
@@ -556,8 +737,10 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource 
       .fd_type = res_fd_type,
       .size = res_size,
    };
+   /* an imported shm can back rings too (guest vram) */
    if (proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), &res_fd, 1))
-      proxy_context_resource_add(ctx, res_id);
+      proxy_context_resource_add(ctx, res_id,
+                                 res_fd_type == VIRGL_RESOURCE_FD_SHM ? res_fd : -1);
    else
       proxy_log("failed to attach res %d", res_id);
 
@@ -603,6 +786,7 @@ proxy_context_destroy(struct virgl_context *base)
    mtx_destroy(&ctx->free_fences_mutex);
 
    proxy_context_resource_table_fini(ctx);
+   mtx_destroy(&ctx->resource_mutex);
 
    proxy_socket_fini(&ctx->socket);
 
@@ -658,7 +842,8 @@ proxy_context_init_fencing(struct proxy_context *ctx)
 static bool
 proxy_context_init_timelines(struct proxy_context *ctx)
 {
-   atomic_uint *timeline_seqnos = ctx->shmem.ptr;
+   atomic_uint *timeline_seqnos =
+      (atomic_uint *)((struct render_context_ring_table *)ctx->shmem.ptr + 1);
    for (uint32_t i = 0; i < ARRAY_SIZE(ctx->timelines); i++) {
       atomic_init(&timeline_seqnos[i], 0);
 
@@ -669,6 +854,7 @@ proxy_context_init_timelines(struct proxy_context *ctx)
    }
 
    ctx->timeline_seqnos = timeline_seqnos;
+   ctx->ring_table = ctx->shmem.ptr;
 
    return true;
 }
@@ -702,7 +888,8 @@ fail:
 static bool
 proxy_context_init_shmem(struct proxy_context *ctx)
 {
-   const size_t shmem_size = sizeof(*ctx->timeline_seqnos) * PROXY_CONTEXT_TIMELINE_COUNT;
+   const size_t shmem_size = sizeof(*ctx->ring_table) +
+                             sizeof(*ctx->timeline_seqnos) * PROXY_CONTEXT_TIMELINE_COUNT;
    ctx->shmem.fd = alloc_memfd("proxy-ctx", shmem_size, &ctx->shmem.ptr);
    if (ctx->shmem.fd < 0)
       return false;
@@ -765,7 +952,9 @@ proxy_context_create(uint32_t ctx_id,
    ctx->shmem.fd = -1;
    mtx_init(&ctx->timeline_mutex, mtx_plain);
    mtx_init(&ctx->free_fences_mutex, mtx_plain);
+   mtx_init(&ctx->resource_mutex, mtx_plain);
    list_inithead(&ctx->free_fences);
+   list_inithead(&ctx->detached_resources);
    ctx->sync_thread.fence_eventfd.read_fd = -1;
    ctx->sync_thread.fence_eventfd.write_fd = -1;
 

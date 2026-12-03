@@ -113,11 +113,34 @@ render_state_cb_retire_fence(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_
    render_context_update_timeline(ctx, ring_idx, seqno);
 }
 
+static bool
+render_state_cb_ring_created(uint32_t ctx_id,
+                             uint64_t ring_id,
+                             uint32_t res_id,
+                             uint64_t status_offset)
+{
+   struct render_context *ctx = render_state_lookup_context(ctx_id);
+   assert(ctx);
+
+   return render_context_add_ring(ctx, ring_id, res_id, status_offset);
+}
+
+static void
+render_state_cb_ring_destroyed(uint32_t ctx_id, uint64_t ring_id)
+{
+   struct render_context *ctx = render_state_lookup_context(ctx_id);
+   assert(ctx);
+
+   render_context_remove_ring(ctx, ring_id);
+}
+
 static const struct vkr_renderer_callbacks render_state_cbs = {
 #ifndef ENABLE_SAME_PROCESS_RENDER_SERVER
    .debug_logger = render_state_cb_debug_logger,
 #endif
    .retire_fence = render_state_cb_retire_fence,
+   .ring_created = render_state_cb_ring_created,
+   .ring_destroyed = render_state_cb_ring_destroyed,
 };
 
 static void

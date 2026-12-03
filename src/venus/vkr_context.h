@@ -56,7 +56,7 @@ enum vkr_context_validate_level {
 
 struct vkr_context {
    uint32_t ctx_id;
-   vkr_renderer_retire_fence_callback_type retire_fence;
+   const struct vkr_renderer_callbacks *cbs;
 
    char *debug_name;
    enum vkr_context_validate_level validate_level;
@@ -118,7 +118,7 @@ struct vkr_context {
 
 struct vkr_context *
 vkr_context_create(uint32_t ctx_id,
-                   vkr_renderer_retire_fence_callback_type cb,
+                   const struct vkr_renderer_callbacks *cbs,
                    size_t debug_len,
                    const char *debug_name);
 

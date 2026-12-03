@@ -9,6 +9,7 @@
 #include "proxy_common.h"
 
 #include "c11/threads.h"
+#include "server/render_protocol.h"
 #include "virgl_context.h"
 
 /* matches virtio-gpu */
@@ -30,8 +31,22 @@ struct proxy_context {
    struct proxy_client *client;
    struct proxy_socket socket;
 
-   /* this tracks resources early attached in get_blob */
+   /* This tracks resources early attached in get_blob. A Venus shmem's
+    * entry (blob id 0, where rings live) keeps a dup of its fd, plus one,
+    * to mark rings fatal with.
+    */
    struct hash_table *resource_table;
+   /* Resources detached since the worker last caught up with its destroy
+    * requests, oldest first: until it handles a resource's request, its ring
+    * table can still name the resource, so the entry keeps the fd. The proxy
+    * has sent destroy_res_count destroy requests.
+    */
+   struct list_head detached_resources;
+   uint32_t destroy_res_count;
+   /* with VIRGL_RENDERER_ASYNC_FENCE_CB, the sync thread reads resource_table
+    * and detached_resources: changes to them, and those reads, hold this
+    */
+   mtx_t resource_mutex;
 
    /* this is shared with the render worker */
    struct {
@@ -46,6 +61,10 @@ struct proxy_context {
    uint64_t timeline_busy_mask;
    /* this points a region of shmem updated by the render worker */
    const volatile atomic_uint *timeline_seqnos;
+   /* where the render worker records its rings, also in shmem */
+   const struct render_context_ring_table *ring_table;
+   /* set once the worker is found gone and its rings are marked */
+   bool rings_marked_fatal;
 
    mtx_t free_fences_mutex;
    struct list_head free_fences;
