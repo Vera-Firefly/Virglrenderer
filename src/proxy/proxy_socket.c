@@ -255,12 +255,19 @@ proxy_socket_receive_reply_internal(struct proxy_socket *socket,
    }
 
    if (!proxy_socket_recvmsg(socket, &msg))
-      return false;
+      goto fail_shutdown;
 
    if (max_fd_count) {
       int received_fd_count;
       const int *received_fds = get_received_fds(&msg, &received_fd_count);
-      assert(received_fd_count <= max_fd_count);
+      if (unlikely(received_fd_count > max_fd_count)) {
+         proxy_log("failed to receive message: received %d fds, max %d",
+                   received_fd_count, max_fd_count);
+         for (int i = 0; i < received_fd_count; i++)
+            close(received_fds[i]);
+
+         goto fail_shutdown;
+      }
 
       if (received_fd_count)
          memcpy(fds, received_fds, sizeof(*fds) * received_fd_count);
@@ -270,6 +277,10 @@ proxy_socket_receive_reply_internal(struct proxy_socket *socket,
    }
 
    return true;
+
+fail_shutdown:
+   proxy_socket_shutdown(socket);
+   return false;
 }
 
 bool
