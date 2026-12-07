@@ -4,6 +4,7 @@
  */
 
 #ifndef __APPLE__
+#include <sys/prctl.h>
 #include <sys/signalfd.h>
 #else
 #include <sys/event.h>
@@ -536,8 +537,16 @@ render_worker_create(struct render_worker_jail *jail,
       ok = worker->pid >= 0;
    }
 #else
-   worker->pid = fork();
-   ok = worker->pid >= 0;
+   {
+      const pid_t parent_pid = getpid();
+      worker->pid = fork();
+      if (worker->pid == 0) {
+         if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != parent_pid)
+            _exit(1);
+      }
+
+      ok = worker->pid >= 0;
+   }
 #endif
    (void)thread_func;
 #elif defined(ENABLE_RENDER_SERVER_WORKER_THREAD)
