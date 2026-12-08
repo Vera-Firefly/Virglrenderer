@@ -16,6 +16,7 @@
 #include "util/xxhash.h"
 
 #include "vkr_acceleration_structure.h"
+#include "vkr_android.h"
 #include "vkr_buffer.h"
 #include "vkr_command_buffer.h"
 #include "vkr_context.h"
@@ -189,7 +190,9 @@ static inline void
 vkr_context_free_resource(struct hash_entry *entry)
 {
    struct vkr_resource *res = entry->data;
-   if (res->fd_valid)
+   if (res->ahb)
+      vkr_ahb_release(res->ahb);
+   else if (res->fd_valid)
       close(res->u.fd);
    else if (res->u.data)
       munmap(res->u.data, res->size);
@@ -226,7 +229,8 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
                                      uint64_t blob_size,
                                      enum virgl_resource_fd_type fd_type,
                                      int fd,
-                                     void *mmap_ptr)
+                                     void *mmap_ptr,
+                                     struct AHardwareBuffer *ahb)
 {
    assert(!vkr_context_get_resource(ctx, res_id));
 
@@ -245,6 +249,9 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
       res->u.fd = fd;
    else
       res->u.data = mmap_ptr;
+
+   assert(!ahb || (fd_type == VIRGL_RESOURCE_FD_INVALID && fd < 0 && !mmap_ptr));
+   res->ahb = ahb;
 
    if (!vkr_context_add_resource(ctx, res)) {
       free(res);
@@ -267,7 +274,7 @@ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
     * only hold the fd.
     */
    return vkr_context_import_resource_internal(ctx, res_id, blob_size,
-                                               VIRGL_RESOURCE_FD_SHM, fd, NULL);
+                                               VIRGL_RESOURCE_FD_SHM, fd, NULL, NULL);
 #else
    /* The shm resource is imported for venus internal use (e.g. guest vram mode), and
     * must only hold the mapping.
@@ -277,7 +284,7 @@ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
       return false;
 
    if (!vkr_context_import_resource_internal(ctx, res_id, blob_size,
-                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr)) {
+                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr, NULL)) {
       munmap(mmap_ptr, blob_size);
       return false;
    }
@@ -312,7 +319,7 @@ vkr_context_create_resource_from_shm(struct vkr_context *ctx,
    }
 
    if (!vkr_context_import_resource_internal(ctx, res_id, alloc_size,
-                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr)) {
+                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr, NULL)) {
       munmap(mmap_ptr, alloc_size);
       close(fd);
       return false;
@@ -341,9 +348,22 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
    if (!mem || mem->base.type != VK_OBJECT_TYPE_DEVICE_MEMORY)
       return false;
 
-   struct virgl_context_blob blob;
+   struct virgl_context_blob blob = { 0 };
    if (!vkr_device_memory_export_blob(mem, blob_size, blob_flags, &blob))
       return false;
+
+   if (blob.ahb) {
+      assert(blob.type == VIRGL_RESOURCE_FD_INVALID && mem->might_export_to_share);
+      if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, blob.type, -1,
+                                                NULL, blob.ahb)) {
+         vkr_ahb_release(blob.ahb);
+         return false;
+      }
+
+      vkr_ahb_acquire(blob.ahb);
+      *out_blob = blob;
+      return true;
+   }
 
    /* If memory might get exported for external memory sharing purpose, store a
     * dup'ed fd in vkr_resource for:
@@ -360,7 +380,7 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
    }
 
    if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, blob.type, res_fd,
-                                             NULL)) {
+                                             NULL, NULL)) {
       if (res_fd >= 0)
          close(res_fd);
       close(blob.u.fd);
@@ -395,12 +415,20 @@ vkr_context_import_resource(struct vkr_context *ctx,
                             uint32_t res_id,
                             enum virgl_resource_fd_type fd_type,
                             int fd,
+                            struct AHardwareBuffer *ahb,
                             uint64_t size)
 {
+   if (ahb) {
+      assert(fd_type == VIRGL_RESOURCE_FD_INVALID && fd < 0);
+      return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, -1, NULL,
+                                                  ahb);
+   }
+
    if (fd_type == VIRGL_RESOURCE_FD_SHM)
       return vkr_context_import_resource_from_shm(ctx, res_id, size, fd);
 
-   return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, fd, NULL);
+   return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, fd, NULL,
+                                               NULL);
 }
 
 void
