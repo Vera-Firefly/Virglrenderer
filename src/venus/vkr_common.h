@@ -32,6 +32,7 @@
 #include "virgl_util.h"
 #include "virglrenderer.h"
 #include "vulkan/vulkan.h"
+#include "vulkan/vulkan_android.h"
 #include "vulkan/vulkan_metal.h"
 
 #include "vkr_renderer.h"
