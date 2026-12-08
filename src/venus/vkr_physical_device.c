@@ -59,7 +59,9 @@ vkr_physical_device_is_shm_alloc_supported(void)
    return vkr_shm_alloc_supported;
 }
 
-#ifdef HAVE_LINUX_UDMABUF_H
+#if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+#include <linux/udmabuf.h>
+#include <sys/ioctl.h>
 
 static int udmabuf_dev_fd = -1;
 
@@ -70,9 +72,48 @@ vkr_udmabuf_init_once(void)
     * - list_limit: udmabuf_create_list->count limit. Default is 1024.
     * - size_limit_mb: Max size of a dmabuf, in megabytes. Default is 64.
     */
-   udmabuf_dev_fd = open("/dev/udmabuf", O_RDONLY | O_CLOEXEC);
-   if (udmabuf_dev_fd < 0 && VKR_DEBUG(INIT))
-      vkr_log("failed to open udmabuf device: %s", strerror(errno));
+   int dev_fd = open("/dev/udmabuf", O_RDONLY | O_CLOEXEC);
+   if (dev_fd < 0) {
+      if (VKR_DEBUG(INIT))
+         vkr_log("failed to open udmabuf device: %s", strerror(errno));
+      return;
+   }
+
+   const size_t page_size = getpagesize();
+   int memfd = memfd_create("vkr-udmabuf-probe", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+   if (memfd < 0) {
+      if (VKR_DEBUG(INIT))
+         vkr_log("memfd_create probe failed: %s", strerror(errno));
+      close(dev_fd);
+      return;
+   }
+
+   if (ftruncate(memfd, page_size) ||
+       fcntl(memfd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW)) {
+      if (VKR_DEBUG(INIT))
+         vkr_log("memfd seal probe failed: %s", strerror(errno));
+      close(memfd);
+      close(dev_fd);
+      return;
+   }
+
+   const struct udmabuf_create create = {
+      .memfd = memfd,
+      .flags = UDMABUF_FLAGS_CLOEXEC,
+      .size = page_size,
+   };
+   int dmabuf_fd = ioctl(dev_fd, UDMABUF_CREATE, &create);
+   if (dmabuf_fd < 0) {
+      if (VKR_DEBUG(INIT))
+         vkr_log("ioctl UDMABUF_CREATE probe failed: %s", strerror(errno));
+      close(memfd);
+      close(dev_fd);
+      return;
+   }
+
+   close(memfd);
+   close(dmabuf_fd);
+   udmabuf_dev_fd = dev_fd;
 }
 
 static inline int
@@ -83,7 +124,7 @@ vkr_physical_device_get_udmabuf_dev_fd(void)
    return udmabuf_dev_fd;
 }
 
-#else /* HAVE_LINUX_UDMABUF_H */
+#else /* HAVE_LINUX_UDMABUF_H && HAVE_MEMFD_CREATE */
 
 static inline int
 vkr_physical_device_get_udmabuf_dev_fd(void)
@@ -91,7 +132,7 @@ vkr_physical_device_get_udmabuf_dev_fd(void)
    return -1;
 }
 
-#endif /* HAVE_LINUX_UDMABUF_H */
+#endif /* HAVE_LINUX_UDMABUF_H && HAVE_MEMFD_CREATE */
 
 #ifdef ENABLE_GBM_ALLOCATION
 #include <gbm.h>
@@ -359,6 +400,12 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
             vkr_log("shm alloc is not supported for host ptr import!");
       }
    }
+#ifdef __ANDROID__
+   else if (!physical_dev->use_host_ptr_import &&
+            physical_dev->EXT_external_memory_dma_buf) {
+      physical_dev->udmabuf_dev_fd = vkr_physical_device_get_udmabuf_dev_fd();
+   }
+#endif
 
    if (VKR_DEBUG(INIT)) {
       vkr_log("physical device %s: dma_buf_export=%d opaque_export=%d host_ptr=%d "
