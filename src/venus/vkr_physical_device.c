@@ -336,6 +336,11 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
          physical_dev->KHR_external_fence_fd = true;
       else if (!strcmp(props->extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
          physical_dev->EXT_external_memory_host = true;
+      else if (!strcmp(props->extensionName,
+                       VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME))
+         physical_dev->ANDROID_external_memory_android_hardware_buffer = true;
+      else if (!strcmp(props->extensionName, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME))
+         physical_dev->EXT_queue_family_foreign = true;
       else if (!strcmp(props->extensionName, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME))
          physical_dev->KHR_portability_subset = true;
 

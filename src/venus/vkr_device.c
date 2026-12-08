@@ -135,6 +135,8 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
    ext_count += physical_dev->KHR_external_memory_fd;
    ext_count += physical_dev->EXT_external_memory_dma_buf;
    ext_count += physical_dev->KHR_external_fence_fd;
+   ext_count += physical_dev->EXT_queue_family_foreign;
+   ext_count += physical_dev->ANDROID_external_memory_android_hardware_buffer;
    if (ext_count > args->pCreateInfo->enabledExtensionCount) {
       exts = malloc(sizeof(*exts) * ext_count);
       if (!exts) {
@@ -144,10 +146,13 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
 
       ext_count = 0;
       bool has_external_memory_host = false;
+      bool has_queue_family_foreign = false;
       for (uint32_t i = 0; i < args->pCreateInfo->enabledExtensionCount; i++) {
          const char *name = args->pCreateInfo->ppEnabledExtensionNames[i];
          if (!strcmp(name, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
             has_external_memory_host = true;
+         else if (!strcmp(name, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME))
+            has_queue_family_foreign = true;
          exts[ext_count++] = name;
       }
 
@@ -161,6 +166,12 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
          exts[ext_count++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
       if (physical_dev->KHR_external_fence_fd)
          exts[ext_count++] = VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME;
+      if (physical_dev->EXT_queue_family_foreign && !has_queue_family_foreign)
+         exts[ext_count++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+      if (physical_dev->ANDROID_external_memory_android_hardware_buffer) {
+         exts[ext_count++] =
+            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
+      }
 
       ((VkDeviceCreateInfo *)args->pCreateInfo)->ppEnabledExtensionNames = exts;
       ((VkDeviceCreateInfo *)args->pCreateInfo)->enabledExtensionCount = ext_count;
@@ -193,6 +204,12 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
       dev->GetMemoryHostPointerPropertiesEXT =
          (PFN_vkGetMemoryHostPointerPropertiesEXT)vk->GetDeviceProcAddr(
             dev->base.handle.device, "vkGetMemoryHostPointerPropertiesEXT");
+   }
+
+   if (physical_dev->ANDROID_external_memory_android_hardware_buffer) {
+      dev->GetAndroidHardwareBufferPropertiesANDROID =
+         (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)vk->GetDeviceProcAddr(
+            dev->base.handle.device, "vkGetAndroidHardwareBufferPropertiesANDROID");
    }
 
    free(exts);
