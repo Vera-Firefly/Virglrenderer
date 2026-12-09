@@ -231,7 +231,7 @@ int
 vkr_allocator_init(void)
 {
    static const char *required_extensions[] = {
-      "VK_KHR_external_memory_fd",
+      VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
    };
    struct vkr_inst_proc_table *vk = &vkr_allocator.proc_table;
    VkResult res;

@@ -327,19 +327,20 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
    for (uint32_t i = 0; i < count; i++) {
       VkExtensionProperties *props = &exts[i];
 
-      if (!strcmp(props->extensionName, "VK_KHR_external_memory_fd"))
+      if (!strcmp(props->extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME))
          physical_dev->KHR_external_memory_fd = true;
-      else if (!strcmp(props->extensionName, "VK_EXT_external_memory_dma_buf"))
+      else if (!strcmp(props->extensionName,
+                       VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME))
          physical_dev->EXT_external_memory_dma_buf = true;
-      else if (!strcmp(props->extensionName, "VK_KHR_external_fence_fd"))
+      else if (!strcmp(props->extensionName, VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME))
          physical_dev->KHR_external_fence_fd = true;
-      else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host"))
+      else if (!strcmp(props->extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
          physical_dev->EXT_external_memory_host = true;
-      else if (!strcmp(props->extensionName, "VK_KHR_portability_subset"))
+      else if (!strcmp(props->extensionName, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME))
          physical_dev->KHR_portability_subset = true;
 
       if (vkr_heap_memory_percent > 0 &&
-          !strcmp(props->extensionName, "VK_EXT_memory_budget"))
+          !strcmp(props->extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
          continue;
 
       const uint32_t spec_ver = vkr_extension_get_spec_version(props->extensionName);
