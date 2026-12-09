@@ -44,6 +44,7 @@
 #mesondefine ENABLE_DRM_AMDGPU
 #mesondefine ENABLE_DRM_ASAHI
 #mesondefine ENABLE_DRM_PANFROST
+#mesondefine ENABLE_DRM_PANTHOR
 #mesondefine ENABLE_DRM_I915
 #mesondefine ENABLE_LIBDRM
 #mesondefine ENABLE_RENDER_SERVER

@@ -85,6 +85,7 @@ option(
   choices : [
     'amdgpu-experimental',
     'panfrost-experimental',
+    'panthor-experimental',
     'asahi',
     'msm',
     'i915-experimental',

@@ -141,6 +141,13 @@ drm_panfrost_sources = [
    'drm/panfrost/panfrost_ccmd.c',
 ]
 
+drm_panthor_sources = [
+   'drm/panthor/panthor_renderer.c',
+   'drm/panthor/panthor_resource.c',
+   'drm/panthor/panthor_object.c',
+   'drm/panthor/panthor_ccmd.c',
+]
+
 drm_i915_sources = [
    'drm/drm-uapi/i915_drm.h',
    'drm/i915/i915_ccmd.c',
@@ -251,6 +258,10 @@ endif
 
 if with_drm_panfrost
    virgl_sources += drm_panfrost_sources
+endif
+
+if with_drm_panthor
+   virgl_sources += drm_panthor_sources
 endif
 
 if with_drm_i915

@@ -33,6 +33,7 @@ struct virgl_renderer_capset_drm {
 #define VIRTGPU_DRM_CONTEXT_I915     3
 #define VIRTGPU_DRM_CONTEXT_ASAHI    4
 #define VIRTGPU_DRM_CONTEXT_PANFROST 5
+#define VIRTGPU_DRM_CONTEXT_PANTHOR  6
    uint32_t context_type;
    uint32_t pad;
    union {

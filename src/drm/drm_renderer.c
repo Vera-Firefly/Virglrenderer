@@ -34,6 +34,10 @@
 #  include "panfrost/panfrost_renderer.h"
 #endif
 
+#ifdef ENABLE_DRM_PANTHOR
+#  include "panthor/panthor_renderer.h"
+#endif
+
 #ifdef ENABLE_DRM_I915
 #  include "i915/i915_renderer.h"
 #endif
@@ -76,6 +80,14 @@ static const struct backend {
       .name = "panfrost",
       .probe = panfrost_renderer_probe,
       .create = panfrost_renderer_create,
+   },
+#endif
+#ifdef ENABLE_DRM_PANTHOR
+   {
+      .context_type = VIRTGPU_DRM_CONTEXT_PANTHOR,
+      .name = "panthor",
+      .probe = panthor_renderer_probe,
+      .create = panthor_renderer_create,
    },
 #endif
 #ifdef ENABLE_DRM_I915

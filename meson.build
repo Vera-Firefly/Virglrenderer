@@ -139,6 +139,11 @@ if with_drm_panfrost
   conf_data.set('ENABLE_DRM_PANFROST', 1)
 endif
 
+with_drm_panthor = drm_renderers.contains('panthor-experimental')
+if with_drm_panthor
+  conf_data.set('ENABLE_DRM_PANTHOR', 1)
+endif
+
 with_drm_i915 = drm_renderers.contains('i915-experimental')
 if with_drm_i915
   conf_data.set('ENABLE_DRM_I915', 1)
@@ -531,6 +536,7 @@ summary({'c_args': (' ').join(get_option('c_args')),
         'drm-asahi': with_drm_asahi,
         'drm-i915': with_drm_i915,
         'drm-panfrost': with_drm_panfrost,
+        'drm-panthor': with_drm_panthor,
         'drm-msm': with_drm_msm,
         'render server mode': with_render_server == '' ? 'none' : with_render_server,
         'render server worker': with_render_server == '' ? 'none' : with_render_server_worker,
