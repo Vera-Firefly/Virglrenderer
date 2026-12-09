@@ -567,8 +567,6 @@ vkr_fix_mappable_info(struct vkr_device *dev,
    const bool force_udmabuf_import = physical_dev->udmabuf_dev_fd >= 0;
    const bool support_export = physical_dev->is_dma_buf_fd_export_supported ||
                                physical_dev->is_opaque_fd_export_supported;
-   const bool use_host_ptr_import =
-      physical_dev->EXT_external_memory_host && (!support_export || VKR_DEBUG(HOST_PTR));
 
    if (force_udmabuf_import)
       return vkr_fix_alloc_info_with_udmabuf_import(dev, alloc_info, local_info);
@@ -576,7 +574,7 @@ vkr_fix_mappable_info(struct vkr_device *dev,
    if (force_gbm_import)
       return vkr_fix_alloc_info_with_gbm_import(dev, alloc_info, local_info);
 
-   if (use_host_ptr_import)
+   if (physical_dev->use_host_ptr_import)
       return vkr_fix_alloc_info_with_host_ptr_import(dev, alloc_info, local_info);
 
    if (support_export) {

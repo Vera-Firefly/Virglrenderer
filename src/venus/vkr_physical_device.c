@@ -5,14 +5,61 @@
 
 #include "vkr_physical_device.h"
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include "util/anon_file.h"
 #include "vn_protocol_renderer_device.h"
 
 #include "vkr_context.h"
 #include "vkr_device.h"
 #include "vkr_instance.h"
 
+static bool vkr_shm_alloc_supported;
+
+static void
+vkr_shm_alloc_init_once(void)
+{
+   const size_t page_size = getpagesize();
+   int fd = os_create_anonymous_file(page_size, "vkr-shm");
+   if (fd < 0) {
+      if (VKR_DEBUG(INIT))
+         vkr_log("failed to create shm probe fd: %s", strerror(errno));
+      return;
+   }
+
+#ifdef HAVE_MEMFD_CREATE
+   if (fcntl(fd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW)) {
+      if (VKR_DEBUG(INIT))
+         vkr_log("failed to seal shm probe fd: %s", strerror(errno));
+      close(fd);
+      return;
+   }
+#endif
+
+   void *ptr = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+   if (ptr == MAP_FAILED) {
+      if (VKR_DEBUG(INIT))
+         vkr_log("failed to map shm probe fd: %s", strerror(errno));
+      close(fd);
+      return;
+   }
+
+   munmap(ptr, page_size);
+   close(fd);
+   vkr_shm_alloc_supported = true;
+}
+
+static inline bool
+vkr_physical_device_is_shm_alloc_supported(void)
+{
+   static once_flag shm_once_flag = ONCE_FLAG_INIT;
+   call_once(&shm_once_flag, vkr_shm_alloc_init_once);
+   return vkr_shm_alloc_supported;
+}
+
 #ifdef HAVE_LINUX_UDMABUF_H
-#include <fcntl.h>
 
 static int udmabuf_dev_fd = -1;
 
@@ -275,11 +322,16 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT);
    }
 
+#if defined(__ANDROID__) || defined(__APPLE__)
+   physical_dev->use_host_ptr_import = physical_dev->EXT_external_memory_host &&
+                                       vkr_physical_device_is_shm_alloc_supported();
+#else
    /* fallback to gbm allocation with dma-buf import */
    if (!physical_dev->is_dma_buf_fd_export_supported &&
        !physical_dev->is_opaque_fd_export_supported &&
        physical_dev->EXT_external_memory_dma_buf)
       physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
+#endif /* defined(__ANDROID__) || defined(__APPLE__) */
 
    physical_dev->udmabuf_dev_fd = -1;
    if (VKR_DEBUG(UDMABUF)) {
@@ -299,16 +351,22 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
             vkr_log("gbm is not supported for gbm import!");
       }
    } else if (VKR_DEBUG(HOST_PTR)) {
-      if (!physical_dev->EXT_external_memory_host)
+      if (!physical_dev->EXT_external_memory_host) {
          vkr_log("missing VK_EXT_external_memory_host for host ptr import!");
+      } else {
+         physical_dev->use_host_ptr_import = vkr_physical_device_is_shm_alloc_supported();
+         if (!physical_dev->use_host_ptr_import)
+            vkr_log("shm alloc is not supported for host ptr import!");
+      }
    }
 
    if (VKR_DEBUG(INIT)) {
-      vkr_log("physical device %s: dma_buf_export=%d opaque_export=%d gbm=%d udmabuf=%d "
-              "mem_type_spoof=%d",
+      vkr_log("physical device %s: dma_buf_export=%d opaque_export=%d host_ptr=%d "
+              "gbm=%d udmabuf=%d mem_type_spoof=%d",
               physical_dev->properties.deviceName,
               physical_dev->is_dma_buf_fd_export_supported,
-              physical_dev->is_opaque_fd_export_supported, !!physical_dev->gbm_device,
+              physical_dev->is_opaque_fd_export_supported,
+              physical_dev->use_host_ptr_import, !!physical_dev->gbm_device,
               physical_dev->udmabuf_dev_fd >= 0, physical_dev->mem_type_spoof);
    }
 }

@@ -36,6 +36,7 @@ struct vkr_physical_device {
    VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_ptr_props;
    bool is_dma_buf_fd_export_supported;
    bool is_opaque_fd_export_supported;
+   bool use_host_ptr_import;
    void *gbm_device;
    int udmabuf_dev_fd;
 
