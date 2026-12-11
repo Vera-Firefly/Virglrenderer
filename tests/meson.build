@@ -86,6 +86,13 @@ test_virgl_gbm_resources = executable(
 
 test('test_virgl_gbm_resources', test_virgl_gbm_resources, is_parallel : false)
 
+test_virgl_multisample = executable(
+   'test_virgl_multisample',
+   'test_virgl_multisample.c',
+   dependencies : test_depends + [epoxy_dep])
+
+test('test_virgl_multisample', test_virgl_multisample)
+
 fuzzytest_depends = [
    libvirglrenderer_dep,
    epoxy_dep,
