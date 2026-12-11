@@ -2917,14 +2917,18 @@ static void vrend_framebuffer_texture_2d(struct vrend_resource *res,
       GLenum internalformat =
               attachment == GL_STENCIL_ATTACHMENT ?  GL_STENCIL_INDEX8 : GL_DEPTH_COMPONENT16;
 
-      glGenRenderbuffers(1, &res->rbo_id);
-      glBindRenderbuffer(GL_RENDERBUFFER, res->rbo_id);
-      glRenderbufferStorageMultisampleEXT(GL_RENDERBUFFER, samples,
-                                          internalformat, res->base.width0,
-                                          res->base.height0);
+      if (!res->rbo_id || res->rbo_samples != samples) {
+         if (!res->rbo_id)
+            glGenRenderbuffers(1, &res->rbo_id);
+         glBindRenderbuffer(GL_RENDERBUFFER, res->rbo_id);
+         glRenderbufferStorageMultisampleEXT(GL_RENDERBUFFER, samples,
+                                             internalformat, res->base.width0,
+                                             res->base.height0);
+         glBindRenderbuffer(GL_RENDERBUFFER, 0);
+         res->rbo_samples = samples;
+      }
       glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment,
                                 GL_RENDERBUFFER, res->rbo_id);
-      glBindRenderbuffer(GL_RENDERBUFFER, 0);
    } else {
       /* unsupported attachment for EXT_multisampled_render_to_texture, fallback to non-msaa */
       report_gles_warn(vrend_state.current_ctx, GLES_WARN_IMPLICIT_MSAA_SURFACE);
