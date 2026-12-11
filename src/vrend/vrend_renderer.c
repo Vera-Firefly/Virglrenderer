@@ -875,6 +875,7 @@ struct vrend_context {
 };
 
 static int get_glsl_version(void);
+static void vrend_rotate_z24s8(void *ptr, uint64_t size, bool guest_to_host);
 static void vrend_pause_render_condition(struct vrend_context *ctx, bool pause);
 static void vrend_update_viewport_state(struct vrend_sub_context *sub_ctx);
 static void vrend_update_scissor_state(struct vrend_sub_context *sub_ctx);
@@ -4882,6 +4883,11 @@ int vrend_clear_texture(struct vrend_context* ctx,
       ((uint8_t*)data)[0] = ((uint8_t*)data)[2];
       ((uint8_t*)data)[2] = temp;
    }
+
+   /* The clear value is a guest texel. glClearTexSubImage() expects the host
+    * packed 24/8 layout, so rotate it for format 19 just like an upload. */
+   if (fmt == VIRGL_FORMAT_Z24_UNORM_S8_UINT)
+      vrend_rotate_z24s8((void *)data, 4, true);
 
    if (vrend_state.use_gles) {
       glClearTexSubImageEXT(res->gl_id, level,
@@ -8982,6 +8988,24 @@ static void vrend_scale_depth(void *ptr, int size, float scale_val)
    }
 }
 
+/* Formats 19 and 20 describe the same 32-bit depth/stencil texel with the
+ * fields swapped: 19 is Z | (S << 24), and host GL's packed layout, which
+ * matches format 20, is (Z << 8) | S. Rotate 4-byte texels at the guest/host
+ * boundary: true on upload and for clear values, false on readback. ptr is
+ * 4-byte aligned and size is in bytes. */
+static void vrend_rotate_z24s8(void *ptr, uint64_t size, bool guest_to_host)
+{
+   uint32_t *texel = ptr;
+   uint64_t i;
+
+   for (i = 0; i < size / 4; i++) {
+      uint32_t v = texel[i];
+
+      texel[i] = guest_to_host ? ((v >> 24) | (v << 8))
+                               : ((v >> 8) | (v << 24));
+   }
+}
+
 static void read_transfer_data(const struct iovec *iov,
                                unsigned int num_iovs,
                                char *data,
@@ -9367,6 +9391,13 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
       if (vrend_state.use_gles && vrend_format_is_bgra(res->base.format))
          need_temp = true;
 
+      /* Format 19 texels are rotated before being handed to GL. The rotation
+       * needs a writable, tightly packed buffer: without need_temp, data
+       * points into the guest's iovec (read-only, possibly with stride
+       * padding) and would be modified in place. */
+      if (res->base.format == VIRGL_FORMAT_Z24_UNORM_S8_UINT)
+         need_temp = true;
+
       if (vrend_state.use_core_profile == true &&
           (res->y_0_top || (res->base.format == VIRGL_FORMAT_Z24X8_UNORM))) {
          need_temp = true;
@@ -9436,6 +9467,11 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
 
       glformat = tex_conv_table[res->base.format].glformat;
       gltype = tex_conv_table[res->base.format].gltype;
+
+      /* Applies to both the glDrawPixels and the glTexSubImage paths below.
+       * data is always the temp buffer for this format (see need_temp above). */
+      if (res->base.format == VIRGL_FORMAT_Z24_UNORM_S8_UINT)
+         vrend_rotate_z24s8(data, send_size, true);
 
       if ((!vrend_state.use_core_profile) && (res->y_0_top)) {
          GLuint buffers;
@@ -9688,6 +9724,9 @@ static int vrend_transfer_send_getteximage(struct vrend_resource *res,
 
    glPixelStorei(GL_PACK_ALIGNMENT, 4);
 
+   if (res->base.format == VIRGL_FORMAT_Z24_UNORM_S8_UINT)
+      vrend_rotate_z24s8(data, tex_size, false);
+
    write_transfer_data(&res->base, iov, num_iovs, data + send_offset,
                        info->stride, info->box, info->level, info->offset,
                        false);
@@ -9829,6 +9868,12 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
    if (vrend_state.use_gles && vrend_format_is_bgra(res->base.format))
       need_temp = true;
 
+   /* Format 19 readback is rotated after glReadPixels. Keep the data in a
+    * tightly packed temp buffer so the rotation does not touch guest memory
+    * or GL_PACK_ROW_LENGTH padding. */
+   if (fmt == VIRGL_FORMAT_Z24_UNORM_S8_UINT)
+      need_temp = 1;
+
    if (need_temp) {
       send_size = util_format_get_nblocks(res->base.format, info->box->width, info->box->height);
       send_size *= info->box->depth;
@@ -9913,6 +9958,11 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
       glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read_fbo);
       return EINVAL;
    }
+
+   /* glReadPixels returns the host's 24/8 byte order, rotate it back before
+    * handing the data to the guest. */
+   if (fmt == VIRGL_FORMAT_Z24_UNORM_S8_UINT)
+      vrend_rotate_z24s8(data, send_size, false);
 
    /* on GLES, texture-backed BGR* resources are always stored with RGB* internal format, but
     * the guest will expect to readback the data in BGRA format.
