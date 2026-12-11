@@ -151,6 +151,7 @@ options_tbl_fini(void)
  *  1) convert to lowercase
  *  2) replace '_' with '.'
  *  3) if necessary, prepend "mesa."
+ *  4) look for "debug." prefix first, then unprefixed
  *
  * For example:
  *  - MESA_EXTENSION_OVERRIDE -> mesa.extension.override
@@ -192,10 +193,18 @@ os_get_android_option(const char *name)
       }
    }
 
+   /* prefixes to search sorted by preference */
+   const char *prefices[] = { "debug.", "" };
+   char full_key[PROP_NAME_MAX];
    const char *opt = NULL;
-   int len = __system_property_get(key, value);
-   if (len > 0) {
-      opt = ralloc_strdup(options_tbl, value);
+   for (size_t i = 0; i < ARRAY_SIZE(prefices); i++) {
+      strlcpy(full_key, prefices[i], PROP_NAME_MAX);
+      strlcat(full_key, key, PROP_NAME_MAX);
+      int len = __system_property_get(full_key, value);
+      if (len > 0) {
+         opt = ralloc_strdup(options_tbl, value);
+         break;
+      }
    }
 
    _mesa_hash_table_insert(options_tbl, name, (void *)opt);
