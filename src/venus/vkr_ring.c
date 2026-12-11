@@ -258,17 +258,21 @@ vkr_ring_thread(void *arg)
 
    snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-ring-%d", ctx->ctx_id);
    u_thread_setname(thread_name);
-   if (ring->prio_valid) {
 #ifdef __APPLE__
-      /* On macOS setpriority(PRIO_PROCESS, 0, prio) renices the whole process, not
-       * the calling thread, and an unprivileged process can never lower its nice
-       * value again. Lower only this thread's QoS class for a positive guest nice
-       * value instead; a negative one stays at the default class like a request for
-       * a high priority without CAP_SYS_NICE on Linux.
-       */
-      if (ring->prio > 0)
-         pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+   /* A new thread starts at the default QoS class; run at the user-initiated
+    * class, as the worker's main thread does (server/main.c).
+    *
+    * On macOS setpriority(PRIO_PROCESS, 0, prio) renices the whole process, not
+    * the calling thread, and an unprivileged process can never lower its nice
+    * value again. Lower only this thread's QoS class for a positive guest nice
+    * value instead; a negative one stays at the user-initiated class like a
+    * request for a high priority without CAP_SYS_NICE on Linux.
+    */
+   pthread_set_qos_class_self_np(
+      ring->prio_valid && ring->prio > 0 ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED,
+      0);
 #else
+   if (ring->prio_valid) {
       if (setpriority(PRIO_PROCESS, 0, ring->prio)) {
 #ifdef DEBUG
          /* Currently venus doesn't forward the CAP_SYS_NICE request upon forking, so
@@ -278,8 +282,8 @@ vkr_ring_thread(void *arg)
          vkr_log("failed to set ring thread priority to %d (%d)", ring->prio, errno);
 #endif
       }
-#endif
    }
+#endif
 
    uint64_t last_submit = vkr_ring_now();
    uint32_t relax_iter = 0;

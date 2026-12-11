@@ -7,6 +7,10 @@
 
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
 #include "render_context.h"
 #include "render_server.h"
 #include "render_worker.h"
@@ -95,6 +99,12 @@ static int
 render_client_worker_thread(void *thread_data)
 {
    const struct render_context_args *ctx_args = thread_data;
+#ifdef __APPLE__
+   /* A new thread starts at the default QoS class; run the context at the
+    * user-initiated class, as a worker process does.
+    */
+   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
    return render_context_main(ctx_args) ? 0 : -1;
 }
 

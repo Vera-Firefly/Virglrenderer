@@ -5,6 +5,10 @@
 
 #include "vkr_queue.h"
 
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
 #include "vn_protocol_renderer_queue.h"
 
 #include "vkr_context.h"
@@ -154,6 +158,12 @@ vkr_queue_thread(void *arg)
 
    snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-queue-%d", ctx->ctx_id);
    u_thread_setname(thread_name);
+#ifdef __APPLE__
+   /* It retires the fences the guest waits on: run at the user-initiated class,
+    * as the worker's main thread does (server/main.c).
+    */
+   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
 
    mtx_lock(&queue->sync_thread.mutex);
    while (true) {

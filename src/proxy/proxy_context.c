@@ -11,6 +11,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
 #include "server/render_protocol.h"
 #include "util/anon_file.h"
 #include "util/bitscan.h"
@@ -166,6 +170,15 @@ static int
 proxy_context_sync_thread(void *arg)
 {
    struct proxy_context *ctx = arg;
+
+#ifdef __APPLE__
+   /* It retires the fences the guest waits on: run at the user-initiated
+    * class, as the render server and its workers do (server/main.c). It takes
+    * effect when the VMM process has a task role, which lifts the default cap on
+    * a spawned process's threads.
+    */
+   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
    struct pollfd poll_fds[2] = {
       [0] = {
          .fd = ctx->sync_thread.fence_eventfd.read_fd,
