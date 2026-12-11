@@ -231,17 +231,18 @@ vkr_renderer_import_resource(uint32_t ctx_id,
    assert(res_id);
    assert(size);
 
-   if (ahb)
-      return false;
-
-   assert(fd_type == VIRGL_RESOURCE_FD_DMABUF || fd_type == VIRGL_RESOURCE_FD_SHM);
-   assert(fd >= 0);
+   if (ahb) {
+      assert(fd_type == VIRGL_RESOURCE_FD_INVALID && fd < 0);
+   } else {
+      assert(fd_type == VIRGL_RESOURCE_FD_DMABUF || fd_type == VIRGL_RESOURCE_FD_SHM);
+      assert(fd >= 0);
+   }
 
    struct vkr_context *ctx = vkr_renderer_lookup_context(ctx_id);
    if (!ctx)
       return false;
 
-   return vkr_context_import_resource(ctx, res_id, fd_type, fd, size);
+   return vkr_context_import_resource(ctx, res_id, fd_type, fd, ahb, size);
 }
 
 void

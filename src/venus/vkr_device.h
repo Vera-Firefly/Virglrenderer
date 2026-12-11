@@ -29,6 +29,10 @@ struct vkr_device {
 
    /* set when EXT_external_memory_host is supported */
    PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT;
+
+   /* set when ANDROID_external_memory_android_hardware_buffer is supported */
+   PFN_vkGetAndroidHardwareBufferPropertiesANDROID
+      GetAndroidHardwareBufferPropertiesANDROID;
 };
 VKR_DEFINE_OBJECT_CAST(device, VK_OBJECT_TYPE_DEVICE, VkDevice)
 

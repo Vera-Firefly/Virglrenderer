@@ -30,6 +30,9 @@ struct vkr_device_memory {
    /* shm imported as host memory when the host cannot export an fd */
    struct vkr_shm *shm;
 
+   /* Android AHB backing unmappable WSI shared memory */
+   struct AHardwareBuffer *ahb;
+
    uint64_t allocation_size;
    uint32_t memory_type_index;
 

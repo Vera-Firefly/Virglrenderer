@@ -19,6 +19,7 @@
 #include "util/anon_file.h"
 #include "vn_protocol_renderer_transport.h"
 
+#include "vkr_android.h"
 #include "vkr_device_memory_gen.h"
 #include "vkr_physical_device.h"
 
@@ -29,6 +30,8 @@ struct vkr_blob_mem_info {
 
    VkImportMemoryHostPointerInfoEXT host_ptr;
    struct vkr_shm *shm;
+
+   VkImportAndroidHardwareBufferInfoANDROID ahb;
 
    VkExportMemoryAllocateInfo export;
 
@@ -447,11 +450,12 @@ vkr_fix_alloc_info_with_host_ptr_import(struct vkr_device *dev,
 
 static bool
 vkr_fix_import_info(struct vkr_context *ctx,
-                    const struct vkr_physical_device *physical_dev,
+                    struct vkr_device *dev,
                     VkMemoryAllocateInfo *alloc_info,
                     void *prev_of_res_info,
                     struct vkr_blob_mem_info *local_info)
 {
+   const struct vkr_physical_device *physical_dev = dev->physical_device;
    const VkImportMemoryResourceInfoMESA *res_info = vkr_pnext_get_next(prev_of_res_info);
    struct vkr_resource *res = vkr_context_get_resource(ctx, res_info->resourceId);
    if (!res) {
@@ -460,7 +464,7 @@ vkr_fix_import_info(struct vkr_context *ctx,
       return false;
    }
 
-   if (!res->fd_valid)
+   if (!res->fd_valid && !res->ahb)
       return false;
 
    switch (res->fd_type) {
@@ -502,6 +506,25 @@ vkr_fix_import_info(struct vkr_context *ctx,
       };
       vkr_pnext_set_next(prev_of_res_info, &local_info->host_ptr);
       alloc_info->allocationSize = shm->size;
+      return true;
+   }
+   case VIRGL_RESOURCE_FD_INVALID: {
+      assert(res->ahb);
+      if (!physical_dev->ANDROID_external_memory_android_hardware_buffer)
+         return false;
+
+      VkMemoryRequirements mem_reqs;
+      if (vkr_android_get_ahb_properties(dev, res->ahb, &mem_reqs) != VK_SUCCESS)
+         return false;
+
+      vkr_ahb_acquire(res->ahb);
+      local_info->ahb = (VkImportAndroidHardwareBufferInfoANDROID){
+         .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+         .pNext = res_info->pNext,
+         .buffer = res->ahb,
+      };
+      vkr_pnext_set_next(prev_of_res_info, &local_info->ahb);
+      alloc_info->allocationSize = mem_reqs.size;
       return true;
    }
    default:
@@ -546,6 +569,7 @@ vkr_fix_export_info(struct vkr_device *dev,
       return vkr_fix_alloc_info_with_host_ptr_import(dev, alloc_info, local_info);
 #endif
 
+   /* TODO: support AHB export allocation */
    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 }
 
@@ -648,8 +672,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
       alloc_info, VK_STRUCTURE_TYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA);
    if (prev_of_res_info) {
       /* translate VkImportMemoryResourceInfoMESA into import info in place */
-      if (!vkr_fix_import_info(ctx, physical_dev, alloc_info, prev_of_res_info,
-                               &blob_info)) {
+      if (!vkr_fix_import_info(ctx, dev, alloc_info, prev_of_res_info, &blob_info)) {
          args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
          return;
       }
@@ -696,6 +719,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
       if (blob_info.udmabuf_fd >= 0)
          close(blob_info.udmabuf_fd);
       vkr_shm_destroy(blob_info.shm);
+      if (blob_info.ahb.buffer)
+         vkr_ahb_release(blob_info.ahb.buffer);
       return;
    }
 
@@ -706,6 +731,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
    mem->udmabuf_fd = blob_info.udmabuf_fd;
    mem->gbm_bo = blob_info.gbm_bo;
    mem->shm = blob_info.shm;
+   mem->ahb = blob_info.ahb.buffer;
    mem->allocation_size = alloc_info->allocationSize;
    mem->memory_type_index = alloc_info->memoryTypeIndex;
 }
@@ -770,7 +796,7 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
       return;
    }
 
-   if (!res->fd_valid) {
+   if (!res->fd_valid && !res->ahb) {
       args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
       return;
    }
@@ -819,6 +845,21 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
       args->pMemoryResourceProperties->memoryTypeBits = host_props.memoryTypeBits;
       break;
    }
+   case VIRGL_RESOURCE_FD_INVALID: {
+      assert(res->ahb);
+      if (!dev->physical_device->ANDROID_external_memory_android_hardware_buffer) {
+         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+         return;
+      }
+
+      VkMemoryRequirements mem_reqs;
+      args->ret = vkr_android_get_ahb_properties(dev, res->ahb, &mem_reqs);
+      if (args->ret != VK_SUCCESS)
+         return;
+
+      args->pMemoryResourceProperties->memoryTypeBits = mem_reqs.memoryTypeBits;
+      break;
+   }
    default:
       args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
       return;
@@ -857,6 +898,8 @@ vkr_context_init_device_memory_dispatch(struct vkr_context *ctx)
 void
 vkr_device_memory_release(struct vkr_device_memory *mem)
 {
+   if (mem->ahb)
+      vkr_ahb_release(mem->ahb);
    vkr_shm_destroy(mem->shm);
    if (mem->gbm_bo)
       vkr_gbm_bo_destroy(mem->gbm_bo);
@@ -913,6 +956,17 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
          .type = VIRGL_RESOURCE_FD_SHM,
          .u.fd = fd,
          .map_info = map_info,
+      };
+      return true;
+   }
+
+   if (mem->ahb) {
+      assert(mem->might_export_to_share);
+      mem->exported = true;
+      vkr_ahb_acquire(mem->ahb);
+      *out_blob = (struct virgl_context_blob){
+         .type = VIRGL_RESOURCE_FD_INVALID,
+         .ahb = mem->ahb,
       };
       return true;
    }

@@ -95,6 +95,10 @@ venus_sources = [
    'venus/vkr_transport.c',
 ]
 
+venus_android_sources = [
+   'venus/vkr_android.c',
+]
+
 venus_codegen = custom_target(
    'venus_codegen',
    input : ['venus/vkr_device_object.py', 'venus/vkr_device_object.json'],
@@ -235,6 +239,9 @@ endif
 
 if with_venus
    virgl_sources += venus_sources
+   if with_host_android
+      virgl_sources += venus_android_sources
+   endif
    virgl_sources += venus_codegen
    virgl_depends += [venus_dep]
 endif

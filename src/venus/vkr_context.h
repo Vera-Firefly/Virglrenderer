@@ -36,6 +36,9 @@ struct vkr_resource {
       uint8_t *data;
    } u;
 
+   /* Non-NULL AHB: fd_type is INVALID, fd_valid is false and data is NULL */
+   struct AHardwareBuffer *ahb;
+
    size_t size;
 };
 
@@ -150,6 +153,7 @@ vkr_context_import_resource(struct vkr_context *ctx,
                             uint32_t res_id,
                             enum virgl_resource_fd_type fd_type,
                             int fd,
+                            struct AHardwareBuffer *ahb,
                             uint64_t size);
 
 void
