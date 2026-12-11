@@ -236,6 +236,118 @@ START_TEST(virgl_test_blit_simple)
 }
 END_TEST
 
+static int create_backed_2d_res(struct virgl_resource *res, int handle,
+                                enum pipe_format format, int w, int h,
+                                unsigned nr_samples)
+{
+   struct virgl_renderer_resource_create_args args = {
+      .handle = handle,
+      .target = PIPE_TEXTURE_2D,
+      .format = format,
+      .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+      .width = w,
+      .height = h,
+      .depth = 1,
+      .array_size = 1,
+      .nr_samples = nr_samples,
+   };
+   int ret = virgl_renderer_resource_create(&args, NULL, 0);
+   if (ret)
+      return ret;
+
+   res->handle = handle;
+   res->base.target = args.target;
+   res->base.format = format;
+   res->iovs = malloc(sizeof(struct iovec));
+   res->iovs[0].iov_len = w * h * 4;
+   res->iovs[0].iov_base = calloc(1, res->iovs[0].iov_len);
+   res->niovs = 1;
+   return virgl_renderer_resource_attach_iov(handle, res->iovs, res->niovs);
+}
+
+static void clear_res(struct virgl_context *ctx, struct virgl_resource *res,
+                      uint32_t surf_handle, const union pipe_color_union *color)
+{
+   struct virgl_surface surf;
+   struct pipe_framebuffer_state fb_state;
+
+   memset(&surf, 0, sizeof(surf));
+   surf.base.format = res->base.format;
+   surf.handle = surf_handle;
+   surf.base.texture = &res->base;
+   virgl_encoder_create_surface(ctx, surf.handle, res, &surf.base);
+
+   memset(&fb_state, 0, sizeof(fb_state));
+   fb_state.nr_cbufs = 1;
+   fb_state.cbufs[0] = &surf.base;
+   virgl_encoder_set_framebuffer_state(ctx, &fb_state);
+   virgl_encode_clear(ctx, PIPE_CLEAR_COLOR0, color, 0.0, 0);
+}
+
+static void blit_res(struct virgl_context *ctx, struct virgl_resource *dst,
+                     struct virgl_resource *src, int w, int h)
+{
+   struct pipe_blit_info blit;
+
+   memset(&blit, 0, sizeof(blit));
+   blit.mask = PIPE_MASK_RGBA;
+   blit.dst.format = dst->base.format;
+   blit.dst.box.width = w;
+   blit.dst.box.height = h;
+   blit.dst.box.depth = 1;
+   blit.src.format = src->base.format;
+   blit.src.box.width = w;
+   blit.src.box.height = h;
+   blit.src.box.depth = 1;
+   virgl_encode_blit(ctx, dst, src, &blit);
+}
+
+/* Every texel of a 32-bit color resource without its fourth byte. */
+static void check_res_rgb(struct virgl_context *ctx, struct virgl_resource *res,
+                          int w, int h, uint32_t expected)
+{
+   struct virgl_box box = { .w = w, .h = h, .d = 1 };
+   uint32_t *texels = res->iovs[0].iov_base;
+   int ret;
+
+   ret = virgl_renderer_transfer_read_iov(res->handle, ctx->ctx_id, 0, 0, 0, &box, 0, NULL, 0);
+   ck_assert_int_eq(ret, 0);
+   for (int i = 0; i < w * h; i++)
+      ck_assert_uint_eq(texels[i] & 0x00ffffff, expected & 0x00ffffff);
+}
+
+/* A blit that drops alpha needs a swizzle, which only the blitter's shaders
+ * do, also on an OpenGL ES 3.0 host. */
+START_TEST(virgl_test_blit_shader)
+{
+   struct virgl_context ctx;
+   struct virgl_resource src, dst;
+   union pipe_color_union color = { .f = { 0.0f, 1.0f, 0.0f, 1.0f } };
+   int ret;
+
+   ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+   ck_assert_int_eq(ret, 0);
+   ret = create_backed_2d_res(&src, 1, PIPE_FORMAT_B8G8R8A8_UNORM, 16, 16, 0);
+   ck_assert_int_eq(ret, 0);
+   ret = create_backed_2d_res(&dst, 2, PIPE_FORMAT_B8G8R8X8_UNORM, 16, 16, 0);
+   ck_assert_int_eq(ret, 0);
+   virgl_renderer_ctx_attach_resource(ctx.ctx_id, src.handle);
+   virgl_renderer_ctx_attach_resource(ctx.ctx_id, dst.handle);
+
+   clear_res(&ctx, &src, 1, &color);
+   blit_res(&ctx, &dst, &src, 16, 16);
+   ret = testvirgl_ctx_send_cmdbuf(&ctx);
+   ck_assert_int_eq(ret, 0);
+   check_res_rgb(&ctx, &dst, 16, 16, test_green);
+
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, dst.handle);
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, src.handle);
+   testvirgl_destroy_backed_res(&dst);
+   testvirgl_destroy_backed_res(&src);
+   testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
 struct vertex {
    float position[4];
    float color[4];
@@ -489,6 +601,177 @@ START_TEST(virgl_test_render_simple)
     testvirgl_destroy_backed_res(&res);
 
     testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
+/* Draws a triangle over a 4 by 4 target in the color a fragment shader takes
+ * from an integer vertex attribute in buffer 1: unsigned / 255, or
+ * (signed + 128) / 255. Returns the texel at (1, 1). */
+static uint32_t draw_integer_attribute(enum pipe_format format, bool is_signed,
+                                       unsigned stride, unsigned offset,
+                                       const void *data, unsigned size)
+{
+   static const float positions[3][4] = {
+      { -1.0f, -1.0f, 0.0f, 1.0f },
+      {  3.0f, -1.0f, 0.0f, 1.0f },
+      { -1.0f,  3.0f, 0.0f, 1.0f },
+   };
+   static const char *vs_text =
+      "VERT\n"
+      "DCL IN[0]\n"
+      "DCL IN[1]\n"
+      "DCL OUT[0], POSITION\n"
+      "DCL OUT[1], GENERIC[0]\n"
+      "  0: MOV OUT[0], IN[0]\n"
+      "  1: MOV OUT[1], IN[1]\n"
+      "  2: END\n";
+   static const char *fs_unsigned_text =
+      "FRAG\n"
+      "DCL IN[0], GENERIC[0], CONSTANT\n"
+      "DCL OUT[0], COLOR\n"
+      "DCL TEMP[0]\n"
+      "IMM[0] FLT32 { 0.00392157, 128.0, 0.0, 0.0 }\n"
+      "  0: U2F TEMP[0], IN[0]\n"
+      "  1: MUL OUT[0], TEMP[0], IMM[0].xxxx\n"
+      "  2: END\n";
+   static const char *fs_signed_text =
+      "FRAG\n"
+      "DCL IN[0], GENERIC[0], CONSTANT\n"
+      "DCL OUT[0], COLOR\n"
+      "DCL TEMP[0]\n"
+      "IMM[0] FLT32 { 0.00392157, 128.0, 0.0, 0.0 }\n"
+      "  0: I2F TEMP[0], IN[0]\n"
+      "  1: ADD TEMP[0], TEMP[0], IMM[0].yyyy\n"
+      "  2: MUL OUT[0], TEMP[0], IMM[0].xxxx\n"
+      "  3: END\n";
+   struct virgl_context ctx;
+   struct virgl_resource res, vbo, ibo;
+   struct pipe_vertex_element ve[2];
+   struct pipe_vertex_buffer vbuf[2];
+   struct pipe_shader_state shader;
+   struct pipe_blend_state blend;
+   struct pipe_depth_stencil_alpha_state dsa;
+   struct pipe_rasterizer_state rasterizer;
+   struct pipe_viewport_state vp;
+   struct pipe_draw_info info;
+   struct pipe_box box = { .height = 1, .depth = 1 };
+   struct virgl_box read_box = { .w = 4, .h = 4, .d = 1 };
+   union pipe_color_union color = { .f = { 0.0f, 0.0f, 0.0f, 1.0f } };
+   uint32_t handles[PIPE_SHADER_TYPES] = { 0 };
+   uint32_t texel;
+   int ret;
+
+   ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+   ck_assert_int_eq(ret, 0);
+   ret = testvirgl_create_backed_simple_2d_res(&res, 1, 4, 4);
+   ck_assert_int_eq(ret, 0);
+   ret = testvirgl_create_backed_simple_buffer(&vbo, 2, sizeof(positions), PIPE_BIND_VERTEX_BUFFER);
+   ck_assert_int_eq(ret, 0);
+   ret = testvirgl_create_backed_simple_buffer(&ibo, 3, size, PIPE_BIND_VERTEX_BUFFER);
+   ck_assert_int_eq(ret, 0);
+   virgl_renderer_ctx_attach_resource(ctx.ctx_id, res.handle);
+   virgl_renderer_ctx_attach_resource(ctx.ctx_id, vbo.handle);
+   virgl_renderer_ctx_attach_resource(ctx.ctx_id, ibo.handle);
+
+   clear_res(&ctx, &res, 1, &color);
+
+   box.width = sizeof(positions);
+   virgl_encoder_inline_write(&ctx, &vbo, 0, 0, &box, positions, box.width, 0);
+   box.width = size;
+   virgl_encoder_inline_write(&ctx, &ibo, 0, 0, &box, data, box.width, 0);
+
+   memset(ve, 0, sizeof(ve));
+   ve[0].src_format = PIPE_FORMAT_R32G32B32A32_FLOAT;
+   ve[1].src_offset = offset;
+   ve[1].vertex_buffer_index = 1;
+   ve[1].src_format = format;
+   virgl_encoder_create_vertex_elements(&ctx, 2, 2, ve);
+   virgl_encode_bind_object(&ctx, 2, VIRGL_OBJECT_VERTEX_ELEMENTS);
+
+   memset(vbuf, 0, sizeof(vbuf));
+   vbuf[0].stride = sizeof(positions[0]);
+   vbuf[0].buffer = &vbo.base;
+   vbuf[1].stride = stride;
+   vbuf[1].buffer = &ibo.base;
+   virgl_encoder_set_vertex_buffers(&ctx, 2, vbuf);
+
+   memset(&shader, 0, sizeof(shader));
+   virgl_encode_shader_state(&ctx, 3, PIPE_SHADER_VERTEX, &shader, vs_text);
+   virgl_encode_shader_state(&ctx, 4, PIPE_SHADER_FRAGMENT, &shader,
+                             is_signed ? fs_signed_text : fs_unsigned_text);
+   virgl_encode_bind_shader(&ctx, 3, PIPE_SHADER_VERTEX);
+   virgl_encode_bind_shader(&ctx, 4, PIPE_SHADER_FRAGMENT);
+   handles[PIPE_SHADER_VERTEX] = 3;
+   handles[PIPE_SHADER_FRAGMENT] = 4;
+   virgl_encode_link_shader(&ctx, handles);
+
+   memset(&blend, 0, sizeof(blend));
+   blend.rt[0].colormask = PIPE_MASK_RGBA;
+   virgl_encode_blend_state(&ctx, 5, &blend);
+   virgl_encode_bind_object(&ctx, 5, VIRGL_OBJECT_BLEND);
+   memset(&dsa, 0, sizeof(dsa));
+   virgl_encode_dsa_state(&ctx, 6, &dsa);
+   virgl_encode_bind_object(&ctx, 6, VIRGL_OBJECT_DSA);
+   memset(&rasterizer, 0, sizeof(rasterizer));
+   rasterizer.cull_face = PIPE_FACE_NONE;
+   rasterizer.half_pixel_center = 1;
+   rasterizer.bottom_edge_rule = 1;
+   rasterizer.depth_clip = 1;
+   virgl_encode_rasterizer_state(&ctx, 7, &rasterizer);
+   virgl_encode_bind_object(&ctx, 7, VIRGL_OBJECT_RASTERIZER);
+
+   vp.scale[0] = vp.scale[1] = 2.0f;
+   vp.scale[2] = 0.5f;
+   vp.translate[0] = vp.translate[1] = 2.0f;
+   vp.translate[2] = 0.5f;
+   virgl_encoder_set_viewport_states(&ctx, 0, 1, &vp);
+
+   memset(&info, 0, sizeof(info));
+   info.count = 3;
+   info.mode = PIPE_PRIM_TRIANGLES;
+   virgl_encoder_draw_vbo(&ctx, &info);
+   ret = testvirgl_ctx_send_cmdbuf(&ctx);
+   ck_assert_int_eq(ret, 0);
+
+   ret = virgl_renderer_transfer_read_iov(res.handle, ctx.ctx_id, 0, 0, 0, &read_box, 0, NULL, 0);
+   ck_assert_int_eq(ret, 0);
+   texel = ((uint32_t *)res.iovs[0].iov_base)[4 + 1];
+
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, ibo.handle);
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, vbo.handle);
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, res.handle);
+   testvirgl_destroy_backed_res(&ibo);
+   testvirgl_destroy_backed_res(&vbo);
+   testvirgl_destroy_backed_res(&res);
+   testvirgl_fini_ctx_cmdbuf(&ctx);
+   return texel;
+}
+
+/* B8G8R8X8 channels within one of the 8-bit values drawn as red, green and blue. */
+static void check_texel_rgb(uint32_t texel, int r, int g, int b)
+{
+   ck_assert_int_le(abs((int)((texel >> 16) & 0xff) - r), 1);
+   ck_assert_int_le(abs((int)((texel >> 8) & 0xff) - g), 1);
+   ck_assert_int_le(abs((int)(texel & 0xff) - b), 1);
+}
+
+/* An integer attribute feeds an integer shader input, which OpenGL ES
+ * requires: a float input leaves the draw undefined there. */
+START_TEST(virgl_test_render_integer_attribute)
+{
+   static const uint8_t unsigned_values[3][4] = {
+      { 64, 128, 192, 255 }, { 64, 128, 192, 255 }, { 64, 128, 192, 255 },
+   };
+   static const int16_t signed_values[3][4] = {
+      { -64, -1, 0, 127 }, { -64, -1, 0, 127 }, { -64, -1, 0, 127 },
+   };
+
+   check_texel_rgb(draw_integer_attribute(PIPE_FORMAT_R8G8B8A8_UINT, false, 4, 0,
+                                          unsigned_values, sizeof(unsigned_values)),
+                   64, 128, 192);
+   check_texel_rgb(draw_integer_attribute(PIPE_FORMAT_R16G16B16A16_SINT, true, 8, 0,
+                                          signed_values, sizeof(signed_values)),
+                   64, 127, 128);
 }
 END_TEST
 
@@ -1979,9 +2262,11 @@ static Suite *virgl_init_suite(void)
   tc_core = tcase_create("clear");
   tcase_add_test(tc_core, virgl_test_clear);
   tcase_add_test(tc_core, virgl_test_blit_simple);
+  tcase_add_test(tc_core, virgl_test_blit_shader);
   tcase_add_test(tc_core, virgl_test_overlap_obj_id);
   tcase_add_test(tc_core, virgl_test_large_shader);
   tcase_add_test(tc_core, virgl_test_render_simple);
+  tcase_add_test(tc_core, virgl_test_render_integer_attribute);
   tcase_add_test(tc_core, virgl_test_render_geom_simple);
   tcase_add_test(tc_core, virgl_test_render_xfb);
   tcase_add_test(tc_core, virgl_test_set_viewport_state);
