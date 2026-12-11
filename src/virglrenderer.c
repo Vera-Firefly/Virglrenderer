@@ -424,6 +424,13 @@ int virgl_renderer_transfer_write_iov(uint32_t handle,
    if (!res)
       return EINVAL;
 
+   /* A host-only blob has no guest storage.  If neither the caller nor the
+    * resource provides an iovec there is nothing to copy; letting this reach
+    * vrend would report ILLEGAL_RESOURCE and set ctx->in_error, which
+    * permanently disables the whole context. */
+   if (res->host_only_blob && !iovec_cnt && !res->iov)
+      return 0;
+
    transfer_info.level = level;
    transfer_info.stride = stride;
    transfer_info.layer_stride = layer_stride;
@@ -470,6 +477,10 @@ int virgl_renderer_transfer_read_iov(uint32_t handle, uint32_t ctx_id,
 
    if (!res)
       return EINVAL;
+
+   /* See virgl_renderer_transfer_write_iov(). */
+   if (res->host_only_blob && !iovec_cnt && !res->iov)
+      return 0;
 
    transfer_info.level = level;
    transfer_info.stride = stride;
@@ -1431,6 +1442,11 @@ int virgl_renderer_resource_create_blob(const struct virgl_renderer_resource_cre
                                             args->num_iovs);
       if (!res)
          return -ENOMEM;
+
+      /* vrend typed blob: remember at creation time whether it has guest
+       * storage.  Only !has_guest_storage (BLOB_MEM_HOST3D) is host-only;
+       * HOST3D_GUEST also provides guest pages and must keep transfers. */
+      res->host_only_blob = !has_guest_storage;
    }
 
    res->map_info = blob.map_info;

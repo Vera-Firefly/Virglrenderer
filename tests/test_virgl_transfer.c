@@ -1012,6 +1012,152 @@ START_TEST(test_vrend_host_backed_memory_no_data_leak)
 END_TEST
 
 
+/* Create a vrend typed blob with no guest storage (BLOB_MEM_HOST3D): first
+ * announce the pipe resource in the context, then let the host create the
+ * blob from it, and finally attach it to the context. */
+static int
+testvirgl_create_host3d_blob(struct virgl_context *ctx, uint32_t handle,
+                             uint32_t blob_id, uint32_t size)
+{
+   struct virgl_renderer_resource_create_blob_args args = { 0 };
+   int ret;
+
+   ctx->cbuf->buf[ctx->cbuf->cdw++] =
+      VIRGL_CMD0(VIRGL_CCMD_PIPE_RESOURCE_CREATE, 0, VIRGL_PIPE_RES_CREATE_SIZE);
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = PIPE_BUFFER;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = VIRGL_FORMAT_R8_UNORM;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = VIRGL_BIND_VERTEX_BUFFER;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = size;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = 1;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = 1;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = 1;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = 0;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = 0;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = 0;
+   ctx->cbuf->buf[ctx->cbuf->cdw++] = blob_id;
+
+   ret = testvirgl_ctx_send_cmdbuf(ctx);
+   if (ret)
+      return ret;
+
+   args.res_handle = handle;
+   args.ctx_id = ctx->ctx_id;
+   args.blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D;
+   args.blob_flags = VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE;
+   args.blob_id = blob_id;
+   args.size = size;
+
+   ret = virgl_renderer_resource_create_blob(&args);
+   if (ret)
+      return ret;
+
+   virgl_renderer_ctx_attach_resource(ctx->ctx_id, handle);
+   return 0;
+}
+
+START_TEST(virgl_test_transfer_host_only_blob_no_iov)
+{
+   struct virgl_context ctx;
+   struct virgl_resource res;
+   struct virgl_box box = { .x = 0, .y = 0, .z = 0, .w = 50, .h = 1, .d = 1 };
+   unsigned char data[50 * 4];
+   struct iovec iov = { .iov_base = data, .iov_len = sizeof(data) };
+   int ret;
+
+   ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+   ck_assert_int_eq(ret, 0);
+
+   ret = testvirgl_create_host3d_blob(&ctx, 200, 1, 4096);
+   ck_assert_int_eq(ret, 0);
+
+   /* A host-only blob has nothing to copy; it must not poison the context. */
+   ret = virgl_renderer_transfer_write_iov(200, ctx.ctx_id, 0, 0, 0, &box, 0, NULL, 0);
+   ck_assert_int_eq(ret, 0);
+   ret = virgl_renderer_transfer_read_iov(200, ctx.ctx_id, 0, 0, 0, &box, 0, NULL, 0);
+   ck_assert_int_eq(ret, 0);
+
+   /* The context must still execute a normal backed transfer. */
+   ret = testvirgl_create_backed_simple_1d_res(&res, 201);
+   ck_assert_int_eq(ret, 0);
+   virgl_renderer_ctx_attach_resource(ctx.ctx_id, res.handle);
+   ret = virgl_renderer_transfer_write_iov(res.handle, ctx.ctx_id, 0, 0, 0, &box, 0, &iov, 1);
+   ck_assert_int_eq(ret, 0);
+
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, res.handle);
+   testvirgl_destroy_backed_res(&res);
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, 200);
+   virgl_renderer_resource_unref(200);
+   testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
+START_TEST(virgl_test_transfer_host_only_blob_with_backing)
+{
+   struct virgl_context ctx;
+   struct virgl_box box = { .x = 0, .y = 0, .z = 0, .w = 4096, .h = 1, .d = 1 };
+   unsigned char data[4096];
+   struct iovec iov = { .iov_base = data, .iov_len = sizeof(data) };
+   struct iovec *iovs;
+   int niovs;
+   int ret;
+
+   ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+   ck_assert_int_eq(ret, 0);
+   ret = testvirgl_create_host3d_blob(&ctx, 202, 2, 4096);
+   ck_assert_int_eq(ret, 0);
+
+   /* Guest attaches a backing later: the transfer has real data and must not
+    * be short-circuited by the host-only no-op. */
+   ret = virgl_renderer_resource_attach_iov(202, &iov, 1);
+   ck_assert_int_eq(ret, 0);
+   ret = virgl_renderer_transfer_write_iov(202, ctx.ctx_id, 0, 0, 0, &box, 0, NULL, 0);
+   ck_assert_int_eq(ret, 0);
+
+   /* An out-of-bounds box must reach vrend and fail; if the no-op had fired
+    * unconditionally it would return 0 instead. */
+   box.w = 8192;
+   ret = virgl_renderer_transfer_write_iov(202, ctx.ctx_id, 0, 0, 0, &box, 0, NULL, 0);
+   ck_assert_int_eq(ret, EINVAL);
+
+   virgl_renderer_resource_detach_iov(202, &iovs, &niovs);
+   ck_assert(iovs == &iov);
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, 202);
+   virgl_renderer_resource_unref(202);
+   testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
+START_TEST(virgl_test_transfer_normal_no_iov_still_fails)
+{
+   struct virgl_context ctx;
+   struct virgl_resource res;
+   struct virgl_box box = { .x = 0, .y = 0, .z = 0, .w = 50, .h = 1, .d = 1 };
+   struct iovec *iovs;
+   int niovs;
+   int ret;
+
+   ret = testvirgl_init_ctx_cmdbuf(&ctx, context_flags);
+   ck_assert_int_eq(ret, 0);
+   ret = testvirgl_create_backed_simple_1d_res(&res, 203);
+   ck_assert_int_eq(ret, 0);
+   virgl_renderer_ctx_attach_resource(ctx.ctx_id, res.handle);
+
+   /* Detach the backing: this is a genuine error and must keep failing. */
+   virgl_renderer_resource_detach_iov(res.handle, &iovs, &niovs);
+   ck_assert(iovs == res.iovs);
+   free(iovs[0].iov_base);
+   free(iovs);
+   res.iovs = NULL;
+
+   ret = virgl_renderer_transfer_write_iov(res.handle, ctx.ctx_id, 0, 0, 0, &box, 0, NULL, 0);
+   ck_assert_int_eq(ret, EINVAL);
+
+   virgl_renderer_ctx_detach_resource(ctx.ctx_id, res.handle);
+   virgl_renderer_resource_unref(res.handle);
+   testvirgl_fini_ctx_cmdbuf(&ctx);
+}
+END_TEST
+
 static Suite *virgl_init_suite(void)
 {
   Suite *s;
@@ -1072,6 +1218,12 @@ static Suite *virgl_init_suite(void)
   tc_core = tcase_create("transfer_command_bounds");
   tcase_add_test(tc_core, virgl_test_transfer_near_res_bounds_with_stride_succeeds);
 
+  suite_add_tcase(s, tc_core);
+
+  tc_core = tcase_create("blob_transfer");
+  tcase_add_test(tc_core, virgl_test_transfer_host_only_blob_no_iov);
+  tcase_add_test(tc_core, virgl_test_transfer_host_only_blob_with_backing);
+  tcase_add_test(tc_core, virgl_test_transfer_normal_no_iov_still_fails);
   suite_add_tcase(s, tc_core);
 
   return s;
