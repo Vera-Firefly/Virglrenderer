@@ -2913,9 +2913,9 @@ static void vrend_framebuffer_texture_2d(struct vrend_resource *res,
    } else if (attachment == GL_COLOR_ATTACHMENT0){
       glFramebufferTexture2DMultisampleEXT(target, attachment, textarget,
                                            texture, level, samples);
-   } else if (attachment == GL_STENCIL_ATTACHMENT || attachment == GL_DEPTH_ATTACHMENT) {
-      GLenum internalformat =
-              attachment == GL_STENCIL_ATTACHMENT ?  GL_STENCIL_INDEX8 : GL_DEPTH_COMPONENT16;
+   } else if (attachment == GL_STENCIL_ATTACHMENT || attachment == GL_DEPTH_ATTACHMENT ||
+              attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
+      GLenum internalformat = tex_conv_table[res->base.format].internalformat;
 
       if (!res->rbo_id || res->rbo_samples != samples) {
          if (!res->rbo_id)
