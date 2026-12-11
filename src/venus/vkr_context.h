@@ -137,6 +137,10 @@ vkr_context_submit_fence(struct vkr_context *ctx,
 bool
 vkr_context_submit_cmd(struct vkr_context *ctx, const void *buffer, size_t size);
 
+/* dispatch the next command of dispatch->decoder */
+void
+vkr_dispatch_command(struct vn_dispatch_context *dispatch);
+
 bool
 vkr_context_create_resource(struct vkr_context *ctx,
                             uint32_t res_id,
