@@ -744,6 +744,7 @@ struct vrend_sub_context {
    uint32_t fb_id;
    uint32_t nr_cbufs;
    struct vrend_surface *zsurf;
+   uint32_t zsurf_samples;
    struct vrend_surface *surf[PIPE_MAX_COLOR_BUFS];
 
    struct vrend_viewport vps[PIPE_MAX_VIEWPORTS];
@@ -3048,10 +3049,35 @@ void vrend_fb_bind_texture(struct vrend_resource *res,
    vrend_fb_bind_texture_id(res, res->gl_id, idx, level, layer, 0);
 }
 
+/* EXT_multisampled_render_to_texture forbids mixing implicit and core
+ * multisample attachments, so a multisampled depth/stencil next to an
+ * implicit-MSAA colour buffer is bound the implicit way too.
+ */
+static uint32_t vrend_zsurf_samples(const struct vrend_sub_context *sub_ctx)
+{
+   const struct vrend_surface *zsurf = sub_ctx->zsurf;
+
+   if (!zsurf || !zsurf->texture)
+      return 0;
+   if (zsurf->nr_samples || zsurf->texture->base.nr_samples <= 1 ||
+       !has_feature(feat_implicit_msaa))
+      return zsurf->nr_samples;
+
+   for (uint32_t i = 0; i < sub_ctx->nr_cbufs; i++) {
+      const struct vrend_surface *surf = sub_ctx->surf[i];
+
+      if (surf && surf->texture && surf->nr_samples &&
+          surf->texture->base.nr_samples <= 1)
+         return zsurf->texture->base.nr_samples;
+   }
+   return 0;
+}
+
 static void vrend_hw_set_zsurf_texture(struct vrend_context *ctx)
 {
    struct vrend_surface *surf = ctx->sub->zsurf;
 
+   ctx->sub->zsurf_samples = vrend_zsurf_samples(ctx->sub);
    if (!surf) {
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
                              GL_TEXTURE_2D, 0, 0);
@@ -3061,7 +3087,7 @@ static void vrend_hw_set_zsurf_texture(struct vrend_context *ctx)
 
       vrend_fb_bind_texture_id(surf->texture, surf->gl_id, 0, surf->level,
                                surf->first_layer != surf->last_layer ? -1 :
-                               (GLint)surf->first_layer, surf->nr_samples);
+                               (GLint)surf->first_layer, ctx->sub->zsurf_samples);
    }
 }
 
@@ -3208,6 +3234,10 @@ void vrend_set_framebuffer_state(struct vrend_context *ctx,
          vrend_hw_set_color_surface(sub_ctx, i);
       }
    }
+
+   /* The colour buffers decide how a multisampled depth/stencil is bound. */
+   if (sub_ctx->zsurf && sub_ctx->zsurf_samples != vrend_zsurf_samples(sub_ctx))
+      vrend_hw_set_zsurf_texture(ctx);
 
    /* find a buffer to set fb_height from */
    if (sub_ctx->nr_cbufs == 0 && !sub_ctx->zsurf) {
