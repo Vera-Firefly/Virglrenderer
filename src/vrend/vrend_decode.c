@@ -447,6 +447,8 @@ static int vrend_decode_resource_inline_write(struct vrend_context *ctx, const u
    memset(&info, 0, sizeof(info));
    info.box = &box;
    vrend_decode_transfer_common(buf, &dst_handle, &info);
+   uint32_t usage = get_buf_entry(buf, VIRGL_RESOURCE_IW_USAGE);
+   info.synchronized = !(usage & PIPE_MAP_UNSYNCHRONIZED);
    data_len = (length - 11) * 4;
    data = get_buf_ptr(buf, VIRGL_RESOURCE_IW_DATA_START);
 

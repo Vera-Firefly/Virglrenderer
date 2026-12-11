@@ -31,8 +31,10 @@
 #include <check.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <sys/uio.h>
 #include <virglrenderer.h>
 #include "virgl_hw.h"
+
 #include "testvirgl.h"
 
 #include "pipe/p_defines.h"
@@ -304,6 +306,50 @@ START_TEST(private_ptr)
 }
 END_TEST
 
+START_TEST(virgl_test_resource_get_info_ext_null_pipe)
+{
+  int ret;
+  ret = testvirgl_init_single_ctx(context_flags);
+  ck_assert_int_eq(ret, 0);
+
+  char buf[4096];
+  struct iovec iov = { .iov_base = buf, .iov_len = sizeof(buf) };
+  struct virgl_renderer_resource_create_blob_args args = {
+    .res_handle = 1,
+    .ctx_id = 0,
+    .blob_mem = VIRGL_RENDERER_BLOB_MEM_GUEST,
+    .blob_flags = 0,
+    .blob_id = 0,
+    .size = sizeof(buf),
+    .iovecs = &iov,
+    .num_iovs = 1,
+  };
+  ret = virgl_renderer_resource_create_blob(&args);
+  ck_assert_int_eq(ret, 0);
+
+  struct virgl_renderer_resource_info info;
+  memset(&info, 0xff, sizeof(info));
+  ret = virgl_renderer_resource_get_info(1, &info);
+  ck_assert_int_eq(ret, 0);
+  ck_assert_uint_eq(info.tex_id, 0);
+
+  struct virgl_renderer_resource_info_ext info_ext;
+  memset(&info_ext, 0xff, sizeof(info_ext));
+  ret = virgl_renderer_resource_get_info_ext(1, &info_ext);
+  ck_assert_int_eq(ret, 0);
+  ck_assert_uint_eq(info_ext.base.tex_id, 0);
+  ck_assert_int_eq(info_ext.has_dmabuf_export, false);
+  ck_assert_int_eq(info_ext.version, VIRGL_RENDERER_RESOURCE_INFO_EXT_VERSION);
+  ck_assert_ptr_eq(info_ext.d3d_tex2d, NULL);
+
+  virgl_renderer_ctx_attach_resource(1, 1);
+  virgl_renderer_ctx_detach_resource(1, 1);
+
+  virgl_renderer_resource_unref(1);
+  testvirgl_fini_single_ctx();
+}
+END_TEST
+
 static Suite *virgl_init_suite(void)
 {
   Suite *s;
@@ -315,9 +361,9 @@ static Suite *virgl_init_suite(void)
   tcase_add_loop_test(tc_core, virgl_res_tests, 0, ARRAY_SIZE(testlist));
   tcase_add_loop_test(tc_core, cubemaparray_res_tests, 0, ARRAY_SIZE(cubemaparray_testlist));
   tcase_add_test(tc_core, private_ptr);
+  tcase_add_test(tc_core, virgl_test_resource_get_info_ext_null_pipe);
   suite_add_tcase(s, tc_core);
   return s;
-
 }
 
 

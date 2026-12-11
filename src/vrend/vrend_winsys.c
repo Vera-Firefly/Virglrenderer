@@ -211,7 +211,7 @@ int vrend_winsys_get_attrs_for_texture(uint32_t tex_id, uint32_t format, int *fo
                                        int *planes, uint64_t *modifier)
 {
 #ifdef ENABLE_GBM
-   if (use_context == CONTEXT_EGL)
+   if (use_context == CONTEXT_EGL || use_context == CONTEXT_EGL_EXTERNAL)
       return virgl_egl_get_attrs_for_texture(egl, tex_id, format, fourcc,
                                              has_dmabuf_export,
                                              planes, modifier);

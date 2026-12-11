@@ -185,7 +185,8 @@ void *virgl_renderer_resource_get_priv(uint32_t res_handle)
 static bool detach_resource(struct virgl_context *ctx, void *data)
 {
    struct virgl_resource *res = data;
-   ctx->detach_resource(ctx, res);
+   if (ctx && ctx->detach_resource)
+      ctx->detach_resource(ctx, res);
    return true;
 }
 
@@ -589,7 +590,7 @@ void virgl_renderer_ctx_attach_resource(int ctx_id, int res_handle)
    TRACE_FUNC();
    struct virgl_context *ctx = virgl_context_lookup(ctx_id);
    struct virgl_resource *res = virgl_resource_lookup(res_handle);
-   if (!ctx || !res)
+   if (!ctx || !res || !ctx->attach_resource)
       return;
    ctx->attach_resource(ctx, res);
 }
@@ -599,7 +600,7 @@ void virgl_renderer_ctx_detach_resource(int ctx_id, int res_handle)
    TRACE_FUNC();
    struct virgl_context *ctx = virgl_context_lookup(ctx_id);
    struct virgl_resource *res = virgl_resource_lookup(res_handle);
-   if (!ctx || !res)
+   if (!ctx || !res || !ctx->detach_resource)
       return;
    ctx->detach_resource(ctx, res);
 }
@@ -617,6 +618,8 @@ static int virgl_renderer_resource_get_info_common(int res_handle,
       return EINVAL;
    if (!info)
       return EINVAL;
+
+   memset(info, 0, sizeof(*info));
 
    info->handle = res_handle;
    info->fd = res->fd;
@@ -647,7 +650,7 @@ int virgl_renderer_resource_get_info(int res_handle,
        return ret;
 
 #ifdef ENABLE_VREND
-   if (state.winsys_initialized) {
+   if ((state.winsys_initialized || state.external_winsys_initialized) && info->tex_id != 0) {
       return vrend_winsys_get_attrs_for_texture(info->tex_id,
                                                 info->virgl_format,
                                                 &info->drm_fourcc,
@@ -666,6 +669,11 @@ int virgl_renderer_resource_get_info_ext(int res_handle,
    TRACE_FUNC();
    int ret;
 
+   if (!info_ext)
+      return EINVAL;
+
+   memset(info_ext, 0, sizeof(*info_ext));
+
    if ((ret = virgl_renderer_resource_get_info_common(res_handle,
                                                       &info_ext->base,
                                                       &info_ext->d3d_tex2d)) != 0)
@@ -674,7 +682,7 @@ int virgl_renderer_resource_get_info_ext(int res_handle,
    info_ext->version = VIRGL_RENDERER_RESOURCE_INFO_EXT_VERSION;
 
 #ifdef ENABLE_VREND
-   if (state.winsys_initialized) {
+   if ((state.winsys_initialized || state.external_winsys_initialized) && info_ext->base.tex_id != 0) {
       return vrend_winsys_get_attrs_for_texture(info_ext->base.tex_id,
                                                 info_ext->base.virgl_format,
                                                 &info_ext->base.drm_fourcc,
@@ -755,7 +763,7 @@ static virgl_renderer_gl_context create_gl_context(int scanout_idx, struct virgl
 {
    struct virgl_renderer_gl_ctx_param vparam;
 
-   if (state.winsys_initialized)
+   if (state.winsys_initialized || state.external_winsys_initialized)
       return vrend_winsys_create_context(param);
 
    vparam.version = 2;
@@ -768,7 +776,7 @@ static virgl_renderer_gl_context create_gl_context(int scanout_idx, struct virgl
 
 static void destroy_gl_context(virgl_renderer_gl_context ctx)
 {
-   if (state.winsys_initialized) {
+   if (state.winsys_initialized || state.external_winsys_initialized) {
       vrend_winsys_destroy_context(ctx);
       return;
    }
@@ -780,7 +788,7 @@ static int make_current(virgl_renderer_gl_context ctx)
 {
    int ret;
 
-   if (state.winsys_initialized)
+   if (state.winsys_initialized || state.external_winsys_initialized)
       return vrend_winsys_make_context_current(ctx);
 
    ret = state.cbs->make_current(state.cookie, 0, ctx);
@@ -1158,7 +1166,7 @@ int virgl_renderer_get_fd_for_texture(uint32_t tex_id, int *fd)
 {
    TRACE_FUNC();
 #ifdef ENABLE_VREND
-   if (state.winsys_initialized)
+   if (state.winsys_initialized || state.external_winsys_initialized)
       return vrend_winsys_get_fd_for_texture(tex_id, fd);
 #else
    (void)tex_id;
@@ -1171,7 +1179,7 @@ int virgl_renderer_get_fd_for_texture2(uint32_t tex_id, int *fd, int *stride, in
 {
    TRACE_FUNC();
 #ifdef ENABLE_VREND
-   if (state.winsys_initialized)
+   if (state.winsys_initialized || state.external_winsys_initialized)
       return vrend_winsys_get_fd_for_texture2(tex_id, fd, stride, offset);
 #else
    (void)tex_id;

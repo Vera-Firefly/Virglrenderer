@@ -328,6 +328,8 @@ enum pipe_transfer_usage {
    PIPE_TRANSFER_COHERENT = (1 << 14)
 };
 
+#define PIPE_MAP_UNSYNCHRONIZED (1 << 5)
+
 /**
  * Flags for the flush function.
  */

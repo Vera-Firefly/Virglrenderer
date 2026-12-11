@@ -224,6 +224,45 @@ START_TEST(virgl_fence_export_signaled)
 END_TEST
 #endif
 
+START_TEST(virgl_fence_and_resource_cleanup_after_ctx_destroy)
+{
+   struct virgl_renderer_resource_create_args res_args = {
+      .handle = 10,
+      .target = PIPE_TEXTURE_2D,
+      .format = PIPE_FORMAT_B8G8R8A8_UNORM,
+      .bind = VIRGL_BIND_RENDER_TARGET | VIRGL_BIND_SAMPLER_VIEW,
+      .width = 50,
+      .height = 50,
+      .depth = 1,
+      .array_size = 1,
+      .last_level = 0,
+      .nr_samples = 0,
+      .flags = 0,
+   };
+   int ret;
+
+   ret = testvirgl_init_single_ctx(context_flags);
+   ck_assert_int_eq(ret, 0);
+
+   ret = virgl_renderer_resource_create(&res_args, NULL, 0);
+   ck_assert_int_eq(ret, 0);
+
+   virgl_renderer_ctx_attach_resource(1, res_args.handle);
+
+   testvirgl_reset_fence();
+   ret = virgl_renderer_create_fence(1, 1);
+   ck_assert_int_eq(ret, 0);
+
+   virgl_renderer_context_destroy(1);
+
+   virgl_renderer_poll();
+
+   virgl_renderer_resource_unref(res_args.handle);
+
+   testvirgl_fini_single_ctx();
+}
+END_TEST
+
 static Suite *virgl_init_suite(bool include_fence_export)
 {
    Suite *s;
@@ -235,6 +274,7 @@ static Suite *virgl_init_suite(bool include_fence_export)
    tcase_add_test(tc_core, virgl_fence_create);
    tcase_add_test(tc_core, virgl_fence_poll);
    tcase_add_test(tc_core, virgl_fence_poll_many);
+   tcase_add_test(tc_core, virgl_fence_and_resource_cleanup_after_ctx_destroy);
 
    if (include_fence_export) {
 #ifndef _WIN32
