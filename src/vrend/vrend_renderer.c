@@ -175,6 +175,7 @@ enum features_id
    feat_indep_blend_func,
    feat_indirect_draw,
    feat_indirect_params,
+   feat_internalformat_query,
    feat_khr_debug,
    feat_memory_object,
    feat_memory_object_fd,
@@ -288,6 +289,7 @@ static const  struct {
    FEAT(indep_blend_func, 40, 32,  "GL_ARB_draw_buffers_blend", "GL_OES_draw_buffers_indexed"),
    FEAT(indirect_draw, 40, 31,  "GL_ARB_draw_indirect" ),
    FEAT(indirect_params, 46, UNAVAIL,  "GL_ARB_indirect_parameters" ),
+   FEAT(internalformat_query, 42, 30,  "GL_ARB_internalformat_query" ),
    FEAT(khr_debug, 43, 32,  "GL_KHR_debug" ),
    FEAT(memory_object, UNAVAIL, UNAVAIL, "GL_EXT_memory_object"),
    FEAT(memory_object_fd, UNAVAIL, UNAVAIL, "GL_EXT_memory_object_fd"),
@@ -404,6 +406,7 @@ struct global_renderer_state {
 #endif
    bool d3d_share_texture : 1;
    bool gbm_layout_feat : 1;
+   bool angle_texture_multisample : 1;
 };
 
 struct sysval_uniform_block {
@@ -1256,6 +1259,40 @@ static void init_features(int gl_ver, int gles_ver)
          }
       }
    }
+}
+
+struct vrend_multisample_funcs vrend_multisample;
+
+static void init_multisample_funcs(int gles_ver)
+{
+   vrend_multisample.tex_storage_2d = glTexStorage2DMultisample;
+   vrend_multisample.get_multisamplefv = glGetMultisamplefv;
+   vrend_multisample.sample_maski = glSampleMaski;
+   vrend_state.angle_texture_multisample = false;
+
+#ifdef HAVE_EPOXY_EGL_H
+   /* An OpenGL ES 3.0 host such as ANGLE on Metal has multisample textures
+    * only through GL_ANGLE_texture_multisample, which has no 2D arrays. */
+   if (gles_ver != 30 || !epoxy_has_gl_extension("GL_ANGLE_texture_multisample"))
+      return;
+
+   struct vrend_multisample_funcs angle = {
+      .tex_storage_2d = (PFNGLTEXSTORAGE2DMULTISAMPLEPROC)
+         eglGetProcAddress("glTexStorage2DMultisampleANGLE"),
+      .get_multisamplefv = (PFNGLGETMULTISAMPLEFVPROC)
+         eglGetProcAddress("glGetMultisamplefvANGLE"),
+      .sample_maski = (PFNGLSAMPLEMASKIPROC)
+         eglGetProcAddress("glSampleMaskiANGLE"),
+   };
+   if (!angle.tex_storage_2d || !angle.get_multisamplefv || !angle.sample_maski)
+      return;
+
+   vrend_multisample = angle;
+   vrend_state.angle_texture_multisample = true;
+   set_feature(feat_texture_multisample);
+   set_feature(feat_storage_multisample);
+   set_feature(feat_sample_mask);
+#endif
 }
 
 static void vrend_destroy_surface(struct vrend_surface *surf)
@@ -7664,6 +7701,8 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
    if (!vrend_winsys_has_gl_colorspace())
       clear_feature(feat_srgb_write_control) ;
 
+   init_multisample_funcs(gles ? gl_ver : 0);
+
    glGetIntegerv(GL_MAX_DRAW_BUFFERS, (GLint *) &vrend_state.max_draw_buffers);
 
    /* For testing we need to know maximum */
@@ -7710,7 +7749,8 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
 
    if (has_feature(feat_multisample)) {
       vrend_check_texture_multisample(tex_conv_table,
-                                      has_feature(feat_storage_multisample));
+                                      has_feature(feat_storage_multisample),
+                                      has_feature(feat_internalformat_query));
    }
 
    /* disable for format testing */
@@ -8088,6 +8128,18 @@ static int check_resource_valid(const struct vrend_renderer_resource_create_args
 
       if (args->target != PIPE_TEXTURE_2D && args->target != PIPE_TEXTURE_2D_ARRAY) {
          snprintf(errmsg, 256, "Multisample textures not 2D (target:%d)", args->target);
+         return -1;
+      }
+      if (args->target == PIPE_TEXTURE_2D_ARRAY && vrend_state.angle_texture_multisample) {
+         snprintf(errmsg, 256, "Multisample 2D array textures not supported");
+         return -1;
+      }
+      /* The host's GL refuses a larger count without vrend noticing. */
+      if (tex_conv_table[args->format].max_samples &&
+          args->nr_samples > tex_conv_table[args->format].max_samples) {
+         snprintf(errmsg, 256, "Multisample %s textures have at most %u samples (asked %u)",
+                  util_format_name(args->format), tex_conv_table[args->format].max_samples,
+                  args->nr_samples);
          return -1;
       }
       /* multisample can't have miplevels */
@@ -8757,9 +8809,9 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
       if (pr->nr_samples > 1) {
          if (format_can_texture_storage) {
             if (gr->target == GL_TEXTURE_2D_MULTISAMPLE) {
-               glTexStorage2DMultisample(gr->target, pr->nr_samples,
-                                         internalformat, pr->width0, pr->height0,
-                                         GL_TRUE);
+               vrend_multisample.tex_storage_2d(gr->target, pr->nr_samples,
+                                                internalformat, pr->width0, pr->height0,
+                                                GL_TRUE);
             } else {
                glTexStorage3DMultisample(gr->target, pr->nr_samples,
                                          internalformat, pr->width0, pr->height0, pr->array_size,
@@ -10347,7 +10399,7 @@ void vrend_set_clip_state(struct vrend_context *ctx, struct pipe_clip_state *ucp
 void vrend_set_sample_mask(UNUSED struct vrend_context *ctx, unsigned sample_mask)
 {
    if (has_feature(feat_sample_mask))
-      glSampleMaski(0, sample_mask);
+      vrend_multisample.sample_maski(0, sample_mask);
 }
 
 void vrend_set_min_samples(struct vrend_context *ctx, unsigned min_samples)
