@@ -28,13 +28,8 @@ vkr_device_alloc_queue_sync(struct vkr_device *dev,
       if (!sync)
          return NULL;
 
-      const VkExportFenceCreateInfo export_info = {
-         .sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
-         .handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
-      };
       const struct VkFenceCreateInfo create_info = {
          .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-         .pNext = dev->physical_device->KHR_external_fence_fd ? &export_info : NULL,
       };
       VkResult result =
          vk->CreateFence(dev->base.handle.device, &create_info, NULL, &sync->fence);
