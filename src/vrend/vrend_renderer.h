@@ -93,6 +93,7 @@ struct vrend_resource {
    /* used for keeping track of multisampled renderbuffer for
     * GL_EXT_multisampled_render_to_texture. */
    GLuint rbo_id;
+   uint32_t rbo_samples;
 
    /* Pointer to system memory storage for this resource. Only valid for
     * VREND_RESOURCE_STORAGE_GUEST_ELSE_SYSTEM buffer storage.
