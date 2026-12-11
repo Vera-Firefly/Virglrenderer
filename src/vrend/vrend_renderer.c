@@ -392,6 +392,7 @@ struct global_renderer_state {
    bool use_core_profile : 1;
    bool use_external_blob : 1;
    bool use_integer : 1;
+   bool needs_advanced_blend_sample_shading : 1;
    /* these appeared broken on at least one driver */
    bool use_explicit_locations : 1;
    /* threaded sync */
@@ -7563,6 +7564,46 @@ static bool use_integer(void) {
    return false;
 }
 
+static bool vrend_probe_advanced_blend_sample_shading(void)
+{
+   if (vrend_state.use_gles || !has_feature(feat_blend_equation_advanced) ||
+       !epoxy_has_gl_extension("GL_ARB_sample_shading"))
+      return false;
+
+   /* Some host compilers internally use sample variables when lowering
+    * advanced blending in GLSL 1.50, even if the shader does not use them.
+    * Require the extension only if it fixes this otherwise valid shader.
+    */
+   const char *source[] = {
+      "#version 150\n",
+      "",
+      "#extension GL_KHR_blend_equation_advanced : require\n"
+      "layout(blend_support_all_equations) out;\n"
+      "out vec4 color;\n"
+      "void main() { color = vec4(1.0); }\n",
+   };
+   GLuint shader = glCreateShader(GL_FRAGMENT_SHADER);
+   if (!shader)
+      return false;
+
+   GLint compiled = GL_FALSE;
+   glShaderSource(shader, ARRAY_SIZE(source), source, NULL);
+   glCompileShader(shader);
+   glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+
+   bool needs_workaround = false;
+   if (!compiled) {
+      source[1] = "#extension GL_ARB_sample_shading : require\n";
+      glShaderSource(shader, ARRAY_SIZE(source), source, NULL);
+      glCompileShader(shader);
+      glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+      needs_workaround = compiled == GL_TRUE;
+   }
+
+   glDeleteShader(shader);
+   return needs_workaround;
+}
+
 static bool vrend_use_gbm_layout_feature(UNUSED uint32_t flags)
 {
 #if defined(ENABLE_GBM_ALLOCATION) && !defined(MINIGBM)
@@ -7713,7 +7754,12 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
                                       has_feature(feat_storage_multisample));
    }
 
-   /* disable for format testing */
+   vrend_state.needs_advanced_blend_sample_shading =
+      vrend_probe_advanced_blend_sample_shading();
+   if (vrend_state.needs_advanced_blend_sample_shading)
+      virgl_info("Enabling advanced-blend sample-shading compiler workaround\n");
+
+   /* Restore debug output after capability probes. */
    if (has_feature(feat_debug_cb)) {
       glEnable(GL_DEBUG_OUTPUT);
    }
@@ -8029,6 +8075,8 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
    grctx->shader_cfg.has_es31_compat = has_feature(feat_gles31_compatibility);
    grctx->shader_cfg.has_conservative_depth = has_feature(feat_conservative_depth);
    grctx->shader_cfg.use_integer = vrend_state.use_integer;
+   grctx->shader_cfg.needs_advanced_blend_sample_shading =
+      vrend_state.needs_advanced_blend_sample_shading;
    grctx->shader_cfg.has_dual_src_blend = has_feature(feat_dual_src_blend);
    grctx->shader_cfg.has_fbfetch_coherent = has_feature(feat_framebuffer_fetch);
    grctx->shader_cfg.has_cull_distance = has_feature(feat_cull_distance);

@@ -252,6 +252,8 @@ struct vrend_shader_cfg {
    uint32_t has_es31_compat : 1;
    uint32_t has_conservative_depth : 1;
    uint32_t use_integer : 1;
+   /* Host compiler workaround, determined during renderer initialization. */
+   uint32_t needs_advanced_blend_sample_shading : 1;
    uint32_t has_dual_src_blend : 1;
    uint32_t has_fbfetch_coherent : 1;
    uint32_t has_cull_distance : 1;
