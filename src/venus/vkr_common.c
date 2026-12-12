@@ -231,6 +231,7 @@ static const struct debug_named_value vkr_debug_options[] = {
    { "gbm", VKR_DEBUG_GBM, "Force gbm for host visible memory" },
    { "no_mem_type_spoof", VKR_DEBUG_NO_MEM_TYPE_SPOOF, "Disable memory type spoofing" },
    { "host_ptr", VKR_DEBUG_HOST_PTR, "Force host ptr import for host visible memory" },
+   { "init", VKR_DEBUG_INIT, "Enable debug logging during initialization" },
    DEBUG_NAMED_VALUE_END
 };
 
