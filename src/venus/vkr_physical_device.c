@@ -24,9 +24,8 @@ vkr_udmabuf_init_once(void)
     * - size_limit_mb: Max size of a dmabuf, in megabytes. Default is 64.
     */
    udmabuf_dev_fd = open("/dev/udmabuf", O_RDONLY | O_CLOEXEC);
-   if (udmabuf_dev_fd < 0) {
+   if (udmabuf_dev_fd < 0 && VKR_DEBUG(INIT))
       vkr_log("failed to open udmabuf device: %s", strerror(errno));
-   }
 }
 
 static inline int
@@ -68,7 +67,7 @@ vkr_gbm_device_init_once(void)
    if (gbm)
       vkr_gbm_dev = gbm->device;
 #endif /* MINIGBM */
-   if (!vkr_gbm_dev)
+   if (!vkr_gbm_dev && VKR_DEBUG(INIT))
       vkr_log("vkr_gbm_device_init_once failed");
 }
 
@@ -284,18 +283,33 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
 
    physical_dev->udmabuf_dev_fd = -1;
    if (VKR_DEBUG(UDMABUF)) {
-      if (physical_dev->EXT_external_memory_dma_buf)
-         physical_dev->udmabuf_dev_fd = vkr_physical_device_get_udmabuf_dev_fd();
-      else
+      if (!physical_dev->EXT_external_memory_dma_buf) {
          vkr_log("missing VK_EXT_external_memory_dma_buf for udmabuf import!");
+      } else {
+         physical_dev->udmabuf_dev_fd = vkr_physical_device_get_udmabuf_dev_fd();
+         if (physical_dev->udmabuf_dev_fd < 0)
+            vkr_log("udmabuf is not supported for udmabuf import!");
+      }
    } else if (VKR_DEBUG(GBM)) {
-      if (physical_dev->EXT_external_memory_dma_buf)
-         physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
-      else
+      if (!physical_dev->EXT_external_memory_dma_buf) {
          vkr_log("missing VK_EXT_external_memory_dma_buf for gbm import!");
+      } else {
+         physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
+         if (!physical_dev->gbm_device)
+            vkr_log("gbm is not supported for gbm import!");
+      }
    } else if (VKR_DEBUG(HOST_PTR)) {
       if (!physical_dev->EXT_external_memory_host)
          vkr_log("missing VK_EXT_external_memory_host for host ptr import!");
+   }
+
+   if (VKR_DEBUG(INIT)) {
+      vkr_log("physical device %s: dma_buf_export=%d opaque_export=%d gbm=%d udmabuf=%d "
+              "mem_type_spoof=%d",
+              physical_dev->properties.deviceName,
+              physical_dev->is_dma_buf_fd_export_supported,
+              physical_dev->is_opaque_fd_export_supported, !!physical_dev->gbm_device,
+              physical_dev->udmabuf_dev_fd >= 0, physical_dev->mem_type_spoof);
    }
 }
 
