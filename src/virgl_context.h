@@ -44,10 +44,14 @@ struct virgl_context_blob {
       int fd;
       uint32_t opaque_handle;
       struct pipe_resource *pipe_resource;
+      void *va_handle;
    } u;
    struct AHardwareBuffer *ahb;
 
    uint32_t map_info;
+
+   void *va_owner;
+   void (*va_release)(void *owner);
 
    struct virgl_resource_vulkan_info vulkan_info;
 };
@@ -80,6 +84,7 @@ struct virgl_context {
    virgl_context_fence_retire fence_retire;
 
    bool supports_fence_sharing;
+   bool supports_readonly;
 
    void (*destroy)(struct virgl_context *ctx);
 

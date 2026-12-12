@@ -1,5 +1,7 @@
 This directory contains a copy of the installed kernel headers
 required by several drivers to communicate with the kernel.
+The ROCm backend's kfd_ioctl.h is imported verbatim from Linux commit
+1ecab8b0bad393750c60cc3819ce9c256595463c, include/uapi/linux/kfd_ioctl.h.
 Whenever one of those driver needs new definitions for new kernel
 APIs, these files should be updated.
 
