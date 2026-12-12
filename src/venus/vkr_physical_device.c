@@ -65,12 +65,11 @@ vkr_gbm_device_init_once(void)
    vkr_gbm_dev = minigbm_create_default_device(&gbm_fd);
 #else
    struct virgl_gbm *gbm = virgl_gbm_init(-1);
-   vkr_gbm_dev = gbm->device;
+   if (gbm)
+      vkr_gbm_dev = gbm->device;
 #endif /* MINIGBM */
-   if (!vkr_gbm_dev) {
+   if (!vkr_gbm_dev)
       vkr_log("vkr_gbm_device_init_once failed");
-      exit(-1);
-   }
 }
 
 static inline void *
