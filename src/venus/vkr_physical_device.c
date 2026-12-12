@@ -363,49 +363,52 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT);
    }
 
-#if defined(__ANDROID__) || defined(__APPLE__)
-   physical_dev->use_host_ptr_import = physical_dev->EXT_external_memory_host &&
-                                       vkr_physical_device_is_shm_alloc_supported();
-#else
-   /* fallback to gbm allocation with dma-buf import */
-   if (!physical_dev->is_dma_buf_fd_export_supported &&
-       !physical_dev->is_opaque_fd_export_supported &&
-       physical_dev->EXT_external_memory_dma_buf)
-      physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
-#endif /* defined(__ANDROID__) || defined(__APPLE__) */
-
    physical_dev->udmabuf_dev_fd = -1;
-   if (VKR_DEBUG(UDMABUF)) {
-      if (!physical_dev->EXT_external_memory_dma_buf) {
-         vkr_log("missing VK_EXT_external_memory_dma_buf for udmabuf import!");
-      } else {
+   const uint32_t mappable_flags = VKR_DEBUG_UDMABUF | VKR_DEBUG_GBM | VKR_DEBUG_HOST_PTR;
+   if (likely(!(vkr_debug_flags & mappable_flags))) {
+#if defined(__ANDROID__) || defined(__APPLE__)
+      /* prefer shm alloc with host ptr import */
+      physical_dev->use_host_ptr_import = physical_dev->EXT_external_memory_host &&
+                                          vkr_physical_device_is_shm_alloc_supported();
+
+      /* fallback to prefer udmabuf alloc with dma-buf import */
+      if (!physical_dev->use_host_ptr_import && physical_dev->EXT_external_memory_dma_buf)
          physical_dev->udmabuf_dev_fd = vkr_physical_device_get_udmabuf_dev_fd();
-         if (physical_dev->udmabuf_dev_fd < 0)
-            vkr_log("udmabuf is not supported for udmabuf import!");
-      }
-   } else if (VKR_DEBUG(GBM)) {
-      if (!physical_dev->EXT_external_memory_dma_buf) {
-         vkr_log("missing VK_EXT_external_memory_dma_buf for gbm import!");
-      } else {
+#else
+      /* fallback to gbm allocation with dma-buf import */
+      if (!physical_dev->is_dma_buf_fd_export_supported &&
+          !physical_dev->is_opaque_fd_export_supported &&
+          physical_dev->EXT_external_memory_dma_buf)
          physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
-         if (!physical_dev->gbm_device)
-            vkr_log("gbm is not supported for gbm import!");
-      }
-   } else if (VKR_DEBUG(HOST_PTR)) {
-      if (!physical_dev->EXT_external_memory_host) {
-         vkr_log("missing VK_EXT_external_memory_host for host ptr import!");
-      } else {
-         physical_dev->use_host_ptr_import = vkr_physical_device_is_shm_alloc_supported();
-         if (!physical_dev->use_host_ptr_import)
-            vkr_log("shm alloc is not supported for host ptr import!");
+#endif /* defined(__ANDROID__) || defined(__APPLE__) */
+   } else {
+      if (VKR_DEBUG(UDMABUF)) {
+         if (!physical_dev->EXT_external_memory_dma_buf) {
+            vkr_log("missing VK_EXT_external_memory_dma_buf for udmabuf import!");
+         } else {
+            physical_dev->udmabuf_dev_fd = vkr_physical_device_get_udmabuf_dev_fd();
+            if (physical_dev->udmabuf_dev_fd < 0)
+               vkr_log("udmabuf is not supported for udmabuf import!");
+         }
+      } else if (VKR_DEBUG(GBM)) {
+         if (!physical_dev->EXT_external_memory_dma_buf) {
+            vkr_log("missing VK_EXT_external_memory_dma_buf for gbm import!");
+         } else {
+            physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
+            if (!physical_dev->gbm_device)
+               vkr_log("gbm is not supported for gbm import!");
+         }
+      } else if (VKR_DEBUG(HOST_PTR)) {
+         if (!physical_dev->EXT_external_memory_host) {
+            vkr_log("missing VK_EXT_external_memory_host for host ptr import!");
+         } else {
+            physical_dev->use_host_ptr_import =
+               vkr_physical_device_is_shm_alloc_supported();
+            if (!physical_dev->use_host_ptr_import)
+               vkr_log("shm alloc is not supported for host ptr import!");
+         }
       }
    }
-#ifdef __ANDROID__
-   else if (!physical_dev->use_host_ptr_import &&
-            physical_dev->EXT_external_memory_dma_buf) {
-      physical_dev->udmabuf_dev_fd = vkr_physical_device_get_udmabuf_dev_fd();
-   }
-#endif
 
    if (VKR_DEBUG(INIT)) {
       vkr_log("physical device %s: dma_buf_export=%d opaque_export=%d host_ptr=%d "
