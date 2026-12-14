@@ -3168,7 +3168,6 @@ spec@nv_copy_image@nv_copy_image-formats --samples=8@Source: GL_ALPHA/Destinatio
 spec@egl 1.4@egl-arb-sync-shared-context contend,Crash
 spec@!opengl 1.0@gl-1.0-front-back-interleave,Crash
 spec@!opengl 1.0@gl-1.0-read-front-after-swap,Crash
-spec@!opengl 1.5@gl-1.5-gen-buffers-unique,Crash
 spec@egl 1.4@egl-arb-sync-shared-context churn,Crash
 spec@egl 1.4@egl-arb-sync-shared-context churn-many,Crash
 spec@egl 1.4@egl-arb-sync-shared-context egl-fence,Crash
