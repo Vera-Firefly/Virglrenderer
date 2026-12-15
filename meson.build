@@ -87,6 +87,9 @@ gbm_dep = not_found
 thread_dep = dependency('threads')
 epoxy_dep = dependency('epoxy', version: '>= 1.5.4')
 m_dep = cc.find_library('m', required : false)
+if host_machine.system() == 'android'
+  add_project_link_arguments('-llog', language: 'c')
+endif
 dl_dep = not_found
 if not with_host_windows and not with_host_darwin
   if not cc.has_function('dlopen')

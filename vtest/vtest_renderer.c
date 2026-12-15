@@ -43,6 +43,7 @@
 
 #include <sys/uio.h>
 #include <sys/socket.h>
+#include <poll.h>
 #include <sys/mman.h>
 #ifdef HAVE_EVENTFD_H
 #include <sys/eventfd.h>
@@ -54,6 +55,7 @@
 #include "vtest.h"
 #include "vtest_shm.h"
 #include "vtest_protocol.h"
+#include "vtest_android.h"
 #include "threadpool.h"
 
 #include "util.h"
@@ -403,6 +405,20 @@ int vtest_block_read(struct vtest_input *input, void *buf, int size)
 
    left = size;
    do {
+#ifdef __ANDROID__
+      if (vtest_android_active()) {
+         struct pollfd fds[] = {{fd, POLLIN, 0}, {vtest_android_wake_fd(), POLLIN, 0}};
+         do {
+            ret = poll(fds, 2, -1);
+         } while (ret < 0 && errno == EINTR);
+         if (ret < 0)
+            return -errno;
+         if (fds[1].revents && !vtest_android_dispatch())
+            return -ECANCELED;
+         if (!fds[0].revents)
+            continue;
+      }
+#endif
       ret = read(fd, ptr, left);
       if (ret <= 0) {
          return ret == -1 ? -errno : 0;
@@ -613,6 +629,12 @@ int vtest_init_renderer(bool multi_clients,
 
    ctx_flags |= VIRGL_RENDERER_THREAD_SYNC |
                 VIRGL_RENDERER_USE_EXTERNAL_BLOB;
+#ifdef __ANDROID__
+   if (vtest_android_active()) {
+      ctx_flags &= ~(VIRGL_RENDERER_USE_EGL | VIRGL_RENDERER_USE_GLX);
+      vtest_android_callbacks(&renderer_cbs);
+   }
+#endif
    ret = virgl_renderer_init(&renderer, ctx_flags, &renderer_cbs);
    if (ret) {
       fprintf(stderr, "failed to initialise renderer.\n");
@@ -1276,6 +1298,7 @@ static int vtest_create_resource_internal(struct vtest_context *ctx,
 
    virgl_renderer_ctx_attach_resource(ctx->ctx_id, res->res_id);
 
+
    if (ctx->protocol_version >= 3) {
       uint32_t resp_buf[VTEST_HDR_SIZE + 1] = {
          [VTEST_CMD_LEN] = 1,
@@ -1809,7 +1832,6 @@ int vtest_resource_busy_wait(UNUSED uint32_t length_dw)
    if (!ctx->context_initialized && bw_buf[VCMD_BUSY_WAIT_HANDLE])
       return -1;
 
-   /*  handle = bw_buf[VCMD_BUSY_WAIT_HANDLE]; unused as of now */
    flags = bw_buf[VCMD_BUSY_WAIT_FLAGS];
 
    do {

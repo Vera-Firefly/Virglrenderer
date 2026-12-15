@@ -33,7 +33,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-static int memfd_create(const char *name, unsigned int flags)
+static int vtest_memfd_create(const char *name, unsigned int flags)
 {
 #ifdef __NR_memfd_create
     return syscall(__NR_memfd_create, name, flags);
@@ -51,7 +51,7 @@ int vtest_new_shm(uint32_t handle, size_t size)
    char *str = malloc(length + 1);
    snprintf(str, length + 1, "vtest-res-%u", handle);
 
-   fd = memfd_create(str, MFD_ALLOW_SEALING);
+   fd = vtest_memfd_create(str, MFD_ALLOW_SEALING);
    free(str);
    if (fd < 0) {
       return report_failed_call("memfd_create", -errno);
@@ -68,7 +68,7 @@ int vtest_new_shm(uint32_t handle, size_t size)
 
 int vtest_shm_check(void)
 {
-    int mfd = memfd_create("test", MFD_ALLOW_SEALING);
+    int mfd = vtest_memfd_create("test", MFD_ALLOW_SEALING);
 
     if (mfd >= 0) {
         close(mfd);

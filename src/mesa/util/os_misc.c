@@ -55,8 +55,8 @@
 #if DETECT_OS_ANDROID
 #  define LOG_TAG "MESA"
 #  include <unistd.h>
-#  include <log/log.h>
-#  include <cutils/properties.h>
+#  include <android/log.h>
+#  include <sys/system_properties.h>
 #elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD
 #  include <unistd.h>
 #elif DETECT_OS_OPENBSD || DETECT_OS_FREEBSD
@@ -117,7 +117,7 @@ os_log_message(const char *message)
    fputs(message, fout);
    fflush(fout);
 #  if DETECT_OS_ANDROID
-   LOG_PRI(ANDROID_LOG_ERROR, LOG_TAG, "%s", message);
+   __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "%s", message);
 #  endif
 #endif
 }
@@ -172,9 +172,9 @@ os_get_android_option(const char *name)
       return entry->data;
    }
 
-   char value[PROPERTY_VALUE_MAX];
-   char key[PROPERTY_KEY_MAX];
-   char *p = key, *end = key + PROPERTY_KEY_MAX;
+   char value[PROP_VALUE_MAX];
+   char key[128];
+   char *p = key, *end = key + sizeof(key);
    /* add "mesa." prefix if necessary: */
    if (strstr(name, "MESA_") != name)
       p += strlcpy(p, "mesa.", end - p);
@@ -188,7 +188,7 @@ os_get_android_option(const char *name)
    }
 
    const char *opt = NULL;
-   int len = property_get(key, value, NULL);
+   int len = __system_property_get(key, value);
    if (len > 1) {
       opt = ralloc_strdup(options_tbl, value);
    }

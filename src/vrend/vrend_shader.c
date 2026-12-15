@@ -6196,7 +6196,7 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
             emit_ext(glsl_strbufs, "EXT_shader_framebuffer_fetch", "require");
          if (ctx->shader_req_bits & SHADER_REQ_BLEND_EQUATION_ADVANCED)
             emit_ext(glsl_strbufs, "KHR_blend_equation_advanced", "require");
-         if (ctx->cfg->has_dual_src_blend)
+         if (ctx->cfg->has_dual_src_blend && ctx->key->fs.dual_src_blend)
             emit_ext(glsl_strbufs, "EXT_blend_func_extended", "require");
       }
 
@@ -7345,7 +7345,7 @@ static void emit_ios_fs(const struct dump_ctx *ctx,
 
             if (ctx->cfg->use_gles &&
                 ctx->outputs[i].name == TGSI_SEMANTIC_COLOR &&
-                !ctx->cfg->has_dual_src_blend)
+                !ctx->key->fs.dual_src_blend)
                sprintf(prefix, "layout(location = %d)", ctx->outputs[i].sid);
 
             emit_ios_generic(ctx, glsl_strbufs, generic_ios, texcoord_ios, io_out, prefix, &ctx->outputs[i],

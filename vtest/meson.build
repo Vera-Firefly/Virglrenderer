@@ -45,6 +45,10 @@ vtest_depends = [
 if with_tracing == 'percetto'
    vtest_depends += [percetto_dep]
 endif
+if host_machine.system() == 'android'
+   vtest_sources += ['vtest_android.c']
+   vtest_depends += [epoxy_dep, cc.find_library('android'), cc.find_library('EGL')]
+endif
 libvtest = static_library(
    'vtest',
    vtest_sources,
@@ -73,6 +77,17 @@ virgl_test_server = executable(
    dependencies : [libvirglrenderer_dep, gallium_dep],
    install : true
 )
+
+if host_machine.system() == 'android'
+   shared_library(
+      'virgl_test_server',
+      link_with: libvtest,
+      link_args: ['-Wl,--undefined=vtest_android_start'],
+      dependencies: [libvirglrenderer_dep, epoxy_dep, cc.find_library('android'),
+                     cc.find_library('EGL'), thread_dep],
+      install: true,
+   )
+endif
 
 if with_fuzzer
    assert(cc.has_argument('-fsanitize=fuzzer'),

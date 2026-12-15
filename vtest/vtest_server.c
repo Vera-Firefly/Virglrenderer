@@ -47,6 +47,7 @@
 #include "vtest_protocol.h"
 #include "virglrenderer.h"
 #include "vtest_server.h"
+#include "vtest_android.h"
 #include "virgl_util.h"
 #ifdef HAVE_SYS_SELECT_H
 #include <sys/select.h>
@@ -99,6 +100,7 @@ struct vtest_server
    bool drm;
 
    int ctx_flags;
+   int error;
 
    struct list_head new_clients;
    struct list_head active_clients;
@@ -126,7 +128,7 @@ static void vtest_server_parse_args(int argc, char **argv);
 static void vtest_server_set_signal_child(void);
 static void vtest_server_set_signal_segv(void);
 static void vtest_server_open_read_file(void);
-static void vtest_server_open_socket(void);
+static int vtest_server_open_socket(void);
 static void vtest_server_run(void);
 static void vtest_server_close_socket(void);
 static int vtest_client_dispatch_commands(struct vtest_client *client);
@@ -138,6 +140,16 @@ int vtest_main(int argc, char **argv)
 while (__AFL_LOOP(1000)) {
 #endif
 
+#ifdef __ANDROID__
+   if (vtest_android_active()) {
+      server = (struct vtest_server) {
+         .socket_name = VTEST_DEFAULT_SOCKET_NAME,
+         .socket = -1,
+         .main_server = true,
+      };
+      optind = 0;
+   }
+#endif
    vtest_server_getenv();
    vtest_server_parse_args(argc, argv);
 
@@ -145,6 +157,12 @@ while (__AFL_LOOP(1000)) {
    list_inithead(&server.active_clients);
    list_inithead(&server.inactive_clients);
 
+#ifdef __ANDROID__
+   if (vtest_android_active()) {
+      server.do_fork = false;
+      server.loop = false;
+   } else
+#endif
    if (server.do_fork) {
       vtest_server_set_signal_child();
    } else {
@@ -160,7 +178,7 @@ while (__AFL_LOOP(1000)) {
 }
 #endif
 
-   return 0;
+   return server.error;
 }
 
 #define OPT_NO_FORK 'f'
@@ -313,6 +331,9 @@ static void vtest_server_getenv(void)
    server.use_egl_surfaceless = getenv("VTEST_USE_EGL_SURFACELESS") != NULL;
    server.use_gles = getenv("VTEST_USE_GLES") != NULL;
    server.render_device = getenv("VTEST_RENDERNODE");
+   const char *socket_name = getenv("VTEST_SOCKET_NAME");
+   if (socket_name)
+      server.socket_name = socket_name;
    server.use_compat_profile = getenv("VTEST_USE_COMPATIBILITY_PROFILE");
 }
 
@@ -402,7 +423,7 @@ static void vtest_server_open_read_file(void)
    }
 }
 
-static void vtest_server_open_socket(void)
+static int vtest_server_open_socket(void)
 {
    struct sockaddr_un un;
 
@@ -426,10 +447,17 @@ static void vtest_server_open_socket(void)
       goto err;
    }
 
-   return;
+   return 0;
 
 err:
    perror("Failed to setup socket.");
+#ifdef __ANDROID__
+   if (vtest_android_active()) {
+      int ret = errno ? -errno : -EIO;
+      vtest_server_close_socket();
+      return ret;
+   }
+#endif
    exit(1);
 }
 
@@ -441,6 +469,13 @@ static void vtest_server_wait_clients(void)
    int ret;
 
    FD_ZERO(&read_fds);
+#ifdef __ANDROID__
+   if (vtest_android_active()) {
+      int wake_fd = vtest_android_wake_fd();
+      FD_SET(wake_fd, &read_fds);
+      max_fd = wake_fd;
+   }
+#endif
 
    LIST_FOR_EACH_ENTRY(client, &server.active_clients, head) {
       FD_SET(client->in_fd, &read_fds);
@@ -453,7 +488,7 @@ static void vtest_server_wait_clients(void)
    }
 
    /* accept new clients when there is none or when multi_clients is set */
-   if (server.socket >= 0 && (max_fd < 0 || server.multi_clients)) {
+   if (server.socket >= 0 && (list_is_empty(&server.active_clients) || server.multi_clients)) {
       FD_SET(server.socket, &read_fds);
       max_fd = MAX2(server.socket, max_fd);
    }
@@ -464,12 +499,26 @@ static void vtest_server_wait_clients(void)
       }
 
       fprintf(stderr, "server has no fd to wait\n");
+#ifdef __ANDROID__
+      if (vtest_android_active()) {
+         server.error = errno ? -errno : -EIO;
+         return;
+      }
+#endif
       exit(1);
    }
 
    ret = select(max_fd + 1, &read_fds, NULL, NULL, NULL);
    if (ret < 0) {
+      if (errno == EINTR)
+         return;
       perror("Failed to select on socket!");
+#ifdef __ANDROID__
+      if (vtest_android_active()) {
+         server.error = errno ? -errno : -EIO;
+         return;
+      }
+#endif
       exit(1);
    }
 
@@ -491,11 +540,23 @@ static void vtest_server_wait_clients(void)
       int new_fd = accept(server.socket, NULL, NULL);
       if (new_fd < 0) {
          perror("Failed to accept socket.");
+#ifdef __ANDROID__
+         if (vtest_android_active()) {
+            server.error = errno ? -errno : -EIO;
+            return;
+         }
+#endif
          exit(1);
       }
 
       if (vtest_server_add_client(new_fd, new_fd)) {
          perror("Failed to add client.");
+#ifdef __ANDROID__
+         if (vtest_android_active()) {
+            server.error = errno ? -errno : -EIO;
+            return;
+         }
+#endif
          exit(1);
       }
    }
@@ -635,14 +696,31 @@ static void vtest_server_run(void)
    if (server.read_file) {
       vtest_server_open_read_file();
    } else {
-      vtest_server_open_socket();
+      int ret = vtest_server_open_socket();
+      if (ret) {
+         server.error = ret;
+         return;
+      }
    }
+#ifdef __ANDROID__
+   if (vtest_android_active())
+      vtest_android_ready(0);
+#endif
 
    while (run) {
       const bool was_empty = list_is_empty(&server.active_clients);
       bool is_empty;
 
       vtest_server_wait_clients();
+#ifdef __ANDROID__
+      if (vtest_android_active() && (!vtest_android_dispatch() || server.error)) {
+         vtest_server_inactivate_clients();
+         vtest_server_tidy_clients();
+         if (!was_empty)
+            vtest_cleanup_renderer();
+         break;
+      }
+#endif
       vtest_server_dispatch_clients();
 
       if (server.do_fork) {
@@ -659,6 +737,7 @@ static void vtest_server_run(void)
                                        server.render_device);
          if (ret) {
             vtest_server_inactivate_clients();
+            server.error = ret;
             run = false;
          }
       }
@@ -799,5 +878,9 @@ static void vtest_server_close_socket(void)
    if (server.socket != -1) {
       close(server.socket);
       server.socket = -1;
+#ifdef __ANDROID__
+      if (vtest_android_active())
+         unlink(server.socket_name);
+#endif
    }
 }
