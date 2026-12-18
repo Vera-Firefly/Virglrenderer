@@ -61,7 +61,7 @@
 #include "virglrenderer.h"
 #include "virgl_protocol.h"
 #include "virgl_fence.h"
-#include "virtgpu_drm.h"
+#include "virgl_capset.h"
 
 #include "tgsi/tgsi_text.h"
 
@@ -78,10 +78,10 @@
 #endif
 
 /*
- * VIRTGPU_DRM_CAPSET_VIRGL has version 0 and 1, but they are both
+ * VIRGL_CAPSET_VIRGL has version 0 and 1, but they are both
  * virgl_caps_v1 and are exactly the same.
  *
- * VIRTGPU_DRM_CAPSET_VIRGL2 has version 0, 1, and 2, but they are
+ * VIRGL_CAPSET_VIRGL2 has version 0, 1, and 2, but they are
  * all virgl_caps_v2 and are exactly the same.
  *
  * Since virgl_caps_v2 is growable and no backward-incompatible change is
@@ -12875,13 +12875,13 @@ void vrend_renderer_fill_caps(uint32_t set, uint32_t version,
       return;
 
    switch (set) {
-   case VIRTGPU_DRM_CAPSET_VIRGL:
+   case VIRGL_CAPSET_VIRGL:
       if (version > VREND_CAPSET_VIRGL_MAX_VERSION)
          return;
       memset(caps, 0, sizeof(struct virgl_caps_v1));
       caps->max_version = VREND_CAPSET_VIRGL_MAX_VERSION;
       break;
-   case VIRTGPU_DRM_CAPSET_VIRGL2:
+   case VIRGL_CAPSET_VIRGL2:
       if (version > VREND_CAPSET_VIRGL2_MAX_VERSION)
          return;
       memset(caps, 0, sizeof(*caps));
@@ -13138,11 +13138,11 @@ void vrend_renderer_get_cap_set(uint32_t cap_set, uint32_t *max_ver,
                                 uint32_t *max_size)
 {
    switch (cap_set) {
-   case VIRTGPU_DRM_CAPSET_VIRGL:
+   case VIRGL_CAPSET_VIRGL:
       *max_ver = VREND_CAPSET_VIRGL_MAX_VERSION;
       *max_size = sizeof(struct virgl_caps_v1);
       break;
-   case VIRTGPU_DRM_CAPSET_VIRGL2:
+   case VIRGL_CAPSET_VIRGL2:
       *max_ver = VREND_CAPSET_VIRGL2_MAX_VERSION;
       *max_size = sizeof(struct virgl_caps_v2);
       break;
